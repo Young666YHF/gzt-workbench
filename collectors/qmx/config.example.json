@@ -1,0 +1,20 @@
+{
+  "clientExe": "",
+  "port": 17931,
+  "tapDir": "tap",
+  "archiveDir": "archive",
+  "token": "",
+  "backfill": {
+    "enabled": false,
+    "paused": false,
+    "pageDelaySec": 2.0,
+    "cooldownSec": 900,
+    "maxPagesPerDay": 200,
+    "maxPagesPerRun": 10,
+    "pageSize": 20,
+    "includeConversations": [],
+    "excludeConversations": [],
+    "maxConversationsPerRun": 3,
+    "maxPagesPerConversationPerRun": 0
+  }
+}

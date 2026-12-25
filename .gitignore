@@ -1,0 +1,16 @@
+node_modules/
+web/dist/
+data/
+logs/
+secrets/
+# Your own settings stay on your machine; the example is kept in the repository.
+config/*
+!config/app.example.json
+# The runtimes installed beside the workbench, and what the collectors write.
+runtime/
+.gzt-setup/
+collectors/wecom/archive/
+collectors/qmx/archive/
+collectors/qmx/tap/
+collectors/qmx/config.json
+collectors/qmx/logs/

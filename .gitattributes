@@ -1,0 +1,9 @@
+* text=auto
+*.cmd text eol=crlf
+*.vbs text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+# Test certificates and keys are PEM: line feeds, whatever the platform writes.
+*.pem text eol=lf

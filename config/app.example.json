@@ -1,0 +1,13 @@
+{
+  "wecom": {
+    "enabled": false
+  },
+  "qmx": {
+    "enabled": false
+  },
+  "mail": {
+    "enabled": false,
+    "host": "",
+    "user": ""
+  }
+}

@@ -1,0 +1,108 @@
+# The steps that have to do with the workbench running: starting it, starting it again (after a setting of it
+# changed), stopping it, and taking the tasks away. The processes that are ended are this root's own, and no other.
+#
+# ASCII only: Windows PowerShell 5.1 misreads BOM-less files with non-ASCII text.
+
+# What the watchdog wrote last, for a sentence; what the script itself wrote where the watchdog wrote nothing.
+function Get-WatchdogLine {
+    param([string]$Fallback)
+    $tail = @(Get-FileTail -Path (Join-Path $script:Root 'logs\watchdog.log') -Count 1 -Width 300)
+    if ($tail.Length -gt 0 -and $tail[0] -ne '') { return $tail[0] }
+    $last = Get-LastLine $Fallback
+    if ($last -ne '') { return $last }
+    return (Msg 'watchdog.nothing')
+}
+
+# Starts the workbench through its watchdog and looks whether it answers.
+function Start-Workbench {
+    $run = Invoke-WorkbenchScript -RelativePath 'scripts\ensure.ps1'
+    if ($run.Code -ne 0) { return (Fail (Msg 'start.failed' (Get-WatchdogLine $run.Text))) }
+    $port = Get-PortNumber
+    if (-not (Test-Health $port)) { return (Fail (Msg 'start.not.healthy' $port)) }
+    return $null
+}
+
+# A setting of the workbench is read when it starts. Where the workbench is running, it is stopped and started again
+# so that the setting takes effect; where it is not, nothing is started.
+# Answers @{ Ran = <whether it was running and so started again>; Answer = <a failure, or nothing> }.
+function Restart-WorkbenchIfRunning {
+    $running = @(@(Get-OwnWorkbenchProcess) | Where-Object { $null -ne $_ }).Count -gt 0
+    if (-not $running) { return @{ Ran = $false; Answer = $null } }
+    Say (Msg 'restart.restarting')
+    $null = Stop-Workbench
+    $answer = Start-Workbench
+    return @{ Ran = $true; Answer = $answer }
+}
+
+# ---------------------------------------------------------------- start
+
+function Invoke-StepStart {
+    $set = $false
+    try { $set = Test-PassphraseSet }
+    catch { return (Fail (Msg 'signin.db.failed' (Get-ErrorText $_))) }
+    if (-not $set) { return (Fail (Msg 'start.no.passphrase')) }
+    # After a stop the task is disabled: starting the workbench by hand is also asking for it to keep running.
+    $name = Get-TaskName 'workbench'
+    if ((Get-TaskState $name) -eq 'disabled') {
+        Enable-Task $name
+        Say (Msg 'start.task.enabled' $name)
+    }
+    Say (Msg 'start.starting')
+    $notHealthy = Start-Workbench
+    if ($null -ne $notHealthy) { return $notHealthy }
+    $port = Get-PortNumber
+    Open-WorkbenchPage ('http://127.0.0.1:' + $port + '/')
+    return (Ok (Msg 'start.ok' $port) 'mail')
+}
+
+# ---------------------------------------------------------------- stop and uninstall
+
+# Disables the two tasks where they are there. Answers how many were (Count), and the first that could not be
+# (Failure, or nothing).
+function Disable-Tasks {
+    $count = 0
+    foreach ($which in @('workbench', 'wecom')) {
+        $name = Get-TaskName $which
+        if ((Get-TaskState $name) -eq 'absent') { continue }
+        try {
+            Disable-Task $name
+            $count++
+            Say (Msg 'stop.task.disabled' $name)
+        } catch {
+            return @{ Count = $count; Failure = (Fail (Msg 'stop.failed' $name (Get-ErrorText $_))) }
+        }
+    }
+    return @{ Count = $count; Failure = $null }
+}
+
+function Invoke-StepStop {
+    $done = Disable-Tasks
+    if ($null -ne $done.Failure) { return $done.Failure }
+    $null = Stop-Workbench
+    $null = Stop-Collector
+    # What the answer says of the tasks is what happened to them: none was disabled where none is registered.
+    if ($done.Count -eq 0) { return (Ok (Msg 'stop.ok.no.tasks') '') }
+    return (Ok (Msg 'stop.ok') '')
+}
+
+function Invoke-StepUninstall {
+    $root = $script:Root
+    $registered = 0
+    foreach ($which in @('workbench', 'wecom')) {
+        $name = Get-TaskName $which
+        if ((Get-TaskState $name) -ne 'absent') { $registered++ }
+    }
+    $name = Get-TaskName 'workbench'
+    $run = Invoke-WorkbenchScript -RelativePath 'scripts\register-tasks.ps1' -ArgumentList @('-Action', 'uninstall', '-TaskName', $name)
+    if ($run.Code -ne 0) { return (Fail (Msg 'uninstall.failed' $name (Get-LastLine $run.Text))) }
+    $name = Get-TaskName 'wecom'
+    $register = Join-Path $root 'collectors\wecom\register-task.ps1'
+    if (-not (Test-IsFile $register)) { return (Fail (Msg 'check.file.missing' 'collectors\wecom\register-task.ps1')) }
+    $run = Invoke-Program -File 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $register, '-Action', 'uninstall', '-TaskName', $name) -Directory $root -Encoding oem
+    if ($run.Code -ne 0) { return (Fail (Msg 'uninstall.failed' $name (Get-LastLine $run.Text))) }
+    # What is still running is ended. Nothing else is removed: the program and the data stay where they are.
+    $null = Stop-Workbench
+    $null = Stop-Collector
+    if ($registered -eq 0) { return (Ok (Msg 'uninstall.ok.no.tasks') '') }
+    return (Ok (Msg 'uninstall.ok') '')
+}

@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+/*
+ * The workbench's design tokens. Every colour, radius and the typeface used by
+ * the pages is named here and nowhere else.
+ *
+ * Type: the system's own face (Segoe UI with Microsoft YaHei UI on Windows).
+ * The pages are mostly Chinese, a web font that covers Chinese weighs many MB,
+ * and the server's Content-Security-Policy allows this site's files only.
+ *
+ * Colour: the frame is ink on a blue-grey ground; white cards; one blue, on
+ * data only (the memory bar); red, for something that went wrong. They follow
+ * the system's dark mode: the same roles, turned over (see the dark block at
+ * the end). A page names a role and never a colour, so nothing else changes.
+ */
+@theme {
+  --font-sans: system-ui, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+
+  --color-ground: #f2f4f7;
+  --color-surface: #ffffff;
+  --color-raised: #eeeeee;
+  --color-active: #e3e6ec;
+  --color-border: #e6e6e6;
+  --color-rule: #f0f0f0;
+  --color-control: #d4d4d4;
+  --color-ink: #0a0a0a;
+  /* Dark enough to read on the four grounds, the chosen row's fill among them (a test holds it to 4.5:1, see test/web/contrast.test.js). */
+  --color-muted: #666666;
+  --color-primary: #141414;
+  --color-primary-hover: #2e2e2e;
+  --color-data: #1d5fbf;
+  /* Dark enough that the danger button's words read under the pointer, over a card and over the page alike (a test holds it to 4.5:1, see test/web/contrast.test.js). */
+  --color-negative: #c02329;
+  /* The dark that covers the page while a picture or a sheet is open. It is not the ink: in the dark mode the ink is white, and a white veil over a dark page would light it up. */
+  --color-shade: #0a0a0a;
+  /* What stands on that dark, where it covers the whole window (the way to close a picture). It is the same in the dark mode as in the light one, for what it stands on is dark in both: the roles that turn over (surface, primary) would sink into it. */
+  --color-on-shade: #ffffff;
+  --color-shade-hover: #2e2e2e;
+
+  --radius-card: 8px;
+  --radius-control: 6px;
+}
+
+/*
+ * A person's own pale tint: identity, not data. Six of them, their hues
+ * sixty degrees apart, each a pale ground with a dark ink of the same hue
+ * that reads at 4.5:1 or better. None of them is the blue of what is new.
+ *
+ * The dark mode turns them over in the same layer, under it: a rule of an
+ * earlier layer does not win from a media query.
+ */
+@layer components {
+  .tint-0 { background-color: #e3ebf7; color: #1e3a5f; }
+  .tint-1 { background-color: #dff1ee; color: #14524a; }
+  .tint-2 { background-color: #e3f1e0; color: #275a22; }
+  .tint-3 { background-color: #f5efd8; color: #6b5410; }
+  .tint-4 { background-color: #f8e8dc; color: #7c3a12; }
+  .tint-5 { background-color: #f6e3e8; color: #7a2740; }
+
+  /* The field a model's key is typed into: its letters are masked here, and not by being a password field. A password field brings the browser's own "save this password?" along, and a key is written once and never kept (2026-12-22). Firefox has no such mask: there the letters show as typed. */
+  .key-mask { -webkit-text-security: disc; }
+
+  /* The rim of a category's dot, drawn in the dark mode alone. */
+  .category-dot-rim { fill: none; stroke: none; }
+
+  @media (prefers-color-scheme: dark) {
+    /* The same six hues as a deep ground with a light ink, 8:1 or better. */
+    .tint-0 { background-color: #1c2940; color: #a9c6f0; }
+    .tint-1 { background-color: #16312e; color: #93d3c8; }
+    .tint-2 { background-color: #1d2f1b; color: #a5d99a; }
+    .tint-3 { background-color: #312a16; color: #e2cf85; }
+    .tint-4 { background-color: #35251a; color: #f2c0a3; }
+    .tint-5 { background-color: #33202b; color: #ecb3c5; }
+
+    /* A category's colour is the owner's own, chosen on a light page: on a dark one a deep blue would vanish into the page, so the dot keeps a rim. */
+    .category-dot-rim { stroke: var(--color-muted); stroke-width: 1; }
+  }
+}
+
+@layer base {
+  html {
+    background-color: var(--color-ground);
+    color: var(--color-ink);
+    /* The browser's own controls and scrollbars follow the system's mode, as the page does (index.html says the same for the first paint). */
+    color-scheme: light dark;
+    /* Figures keep their width wherever they update. */
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  /* The memory bar: a grey track with a blue fill at its true ratio. */
+  progress {
+    appearance: none;
+  }
+  progress::-webkit-progress-bar {
+    height: 6px;
+    border-radius: 9999px;
+    background-color: var(--color-raised);
+  }
+  progress::-webkit-progress-value {
+    border-radius: 9999px;
+    background-color: var(--color-data);
+  }
+  progress::-moz-progress-bar {
+    height: 6px;
+    border-radius: 9999px;
+    background-color: var(--color-data);
+  }
+
+  /*
+   * The dark mode, as the system asks for it. Every role is turned over: a
+   * near-black ground, cards a step lighter, white ink, the primary button
+   * white with dark words, the two colours of data and of trouble lighter so
+   * that they read on the dark. A picture is not touched: what a person sent
+   * stays as it was sent.
+   */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-ground: #111111;
+      --color-surface: #1a1a1a;
+      --color-raised: #242424;
+      --color-active: #2a2a2a;
+      --color-border: #2e2e2e;
+      --color-rule: #232323;
+      --color-control: #4a4a4a;
+      --color-ink: #ffffff;
+      --color-muted: #b4b4b4;
+      --color-primary: #ffffff;
+      --color-primary-hover: #e0e0e0;
+      --color-data: #6fa6f0;
+      --color-negative: #f0687e;
+      --color-shade: #000000;
+    }
+  }
+}
