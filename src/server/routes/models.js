@@ -19,16 +19,19 @@ import { NOTHING_ASKED } from './shared.js';
 const MOST_ID = 40;
 const BY_ID = { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: MOST_ID } }, required: ['id'], additionalProperties: false };
 const KEY = { type: 'string', minLength: 1, maxLength: 4096 };
-/** A model's own settings, as the page may send them; the store holds each to more than its kind. */
+/**
+ * A model's own settings, as the page may send them; the store holds each to more than its kind. The size may be
+ * left out, or sent as null: a model whose output is not limited (2026-12-28).
+ */
 const OWN = {
   label: { type: 'string', maxLength: 40 },
   apiStyle: { type: 'string', enum: ['anthropic', 'openai'] },
   baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
   model: { type: 'string', minLength: 1, maxLength: 120 },
   timeoutMs: { type: 'integer', minimum: MODEL_RANGES.timeoutMs[0], maximum: MODEL_RANGES.timeoutMs[1] },
-  maxTokens: { type: 'integer', minimum: MODEL_RANGES.maxTokens[0], maximum: MODEL_RANGES.maxTokens[1] },
+  maxTokens: { type: ['integer', 'null'], minimum: MODEL_RANGES.maxTokens[0], maximum: MODEL_RANGES.maxTokens[1] },
 };
-const MADE = { type: 'object', properties: { ...OWN, apiKey: KEY }, required: ['apiStyle', 'baseUrl', 'model', 'timeoutMs', 'maxTokens'], additionalProperties: false };
+const MADE = { type: 'object', properties: { ...OWN, apiKey: KEY }, required: ['apiStyle', 'baseUrl', 'model', 'timeoutMs'], additionalProperties: false };
 const CHANGED = {
   type: 'object',
   properties: {

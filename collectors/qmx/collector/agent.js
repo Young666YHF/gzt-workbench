@@ -75,7 +75,9 @@
     if (fromConfig) return fromConfig;
     const store = accountStore && typeof accountStore === 'object' ? accountStore : null;
     if (store) {
-      const fromStore = idOf(store.loginUserInfo) || idOf(store.userInfo) || idOf(store.user);
+      // `loginUser` is the name a real client keeps the user under (seen on 2026-12-25, with id and userId in it); the
+      // other three were written from the other program and were not on that client. The store is empty at first.
+      const fromStore = idOf(store.loginUser) || idOf(store.loginUserInfo) || idOf(store.userInfo) || idOf(store.user);
       if (fromStore) return fromStore;
     }
     return null;
@@ -666,7 +668,20 @@
       if (tries >= 40) return;
     }
   })();
-  // The account store exists only once the page is ready; report again when it answers.
-  let pinTries = 0;
-  const pinTimer = setInterval(() => { if (getPinia() || ++pinTries > 120) { clearInterval(pinTimer); if (AGENT.pinia) hello(); } }, 2000);
+  // The account of the user is not there when the page has just come up. On a real client (2026-12-25, the first
+  // run against one) the account store existed two seconds after the page started and was empty; by the thirtieth
+  // second it held the user. So the account is asked for again every two seconds, for five minutes at most, until
+  // it is known; before that nothing is captured.
+  (async () => {
+    for (let tries = 1; tries <= 150; tries++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (AGENT.myUserId) return;
+      let found = null;
+      try { found = await discoverMyUserId(); } catch {}
+      if (!found) continue;
+      dbg('the account of this computer is known now');
+      await hello();
+      return;
+    }
+  })();
 })();

@@ -148,15 +148,19 @@ function Invoke-StepDoctor {
     }
 
     # The tasks. A task that is not there says only that: nothing about the workbench is owed to anyone who asked for
-    # no start at login, and the collector's task is owed only where the channel is switched on.
+    # no start at login, and a collector's task is owed only where its channel is switched on. The two tasks of the
+    # chat client's channel are said where the channel is on, or where one of them is there.
     $settingsForTasks = Get-Settings
     $wecomOn = ((Get-Field (Get-Field $settingsForTasks 'wecom') 'enabled') -eq $true)
-    foreach ($which in @('workbench', 'wecom')) {
+    $qmxOn = ((Get-Field (Get-Field $settingsForTasks 'qmx') 'enabled') -eq $true)
+    foreach ($which in @('workbench', 'wecom', 'qmxArchive', 'qmxWatchdog')) {
         $name = Get-TaskName $which
         $state = Get-TaskState $name
+        if ($which -like 'qmx*' -and $state -eq 'absent' -and -not $qmxOn) { continue }
         Say (Msg 'doctor.task' $name (Get-TaskWord $state))
         if ($state -eq 'disabled') { $problems += (Msg 'doctor.task.problem.disabled' $name) }
         if ($state -eq 'absent' -and $which -eq 'wecom' -and $wecomOn) { $problems += (Msg 'doctor.task.problem.absent' $name) }
+        if ($state -eq 'absent' -and $which -like 'qmx*' -and $qmxOn) { $problems += (Msg 'doctor.task.problem.absent' $name) }
     }
 
     # The collectors of the channels that are on.
@@ -175,12 +179,22 @@ function Invoke-StepDoctor {
             }
             $last = $written.ToString('yyyy-MM-dd HH:mm')
             Say (Msg 'doctor.archive' $label $archive $last)
+        } elseif ($channel -eq 'qmx' -and (Test-QmxJustProvisioned)) {
+            # The archive of the chat client's channel is made by its task, which runs a minute after the step registered
+            # it: right after that step it may not be there yet, and that is no matter (found in review on 2026-12-28).
+            Say (Msg 'doctor.archive.qmx.new' $label $archive)
         } else {
             Say (Msg 'doctor.archive.missing' $label $archive)
             $problems += (Msg 'doctor.problem.archive' $label)
         }
         $note = Read-JsonFile (Join-Path (Split-Path -Parent $archive) 'collector-status.json')
-        if ($null -eq $note) {
+        if ($channel -eq 'qmx' -and (Test-IsFile (Join-Path (Split-Path -Parent $archive) 'collector-state.paused'))) {
+            # The capture is paused, on purpose or by a step: the marker says so whatever the note says and however old it
+            # is. After a stop with the switch nothing rewrites the note, and from the eleventh minute the channel was said
+            # to be probably not running, with no word of the pause (found in review on 2026-12-28, a second time).
+            Say (Msg 'doctor.qmx.paused' $label)
+            $problems += (Msg 'doctor.problem.qmx.paused' $label)
+        } elseif ($null -eq $note) {
             Say (Msg 'doctor.collector.no.status' $label)
             $problems += (Msg 'doctor.problem.collector' $label)
         } else {
@@ -202,6 +216,9 @@ function Invoke-StepDoctor {
                 } else {
                     Say (Msg 'doctor.collector.status' $label $state $reason)
                     if ($channel -eq 'wecom') { Say (Msg 'doctor.wecom.hint' $label) }
+                    # What the person can do depends on the state (found in review on 2026-12-28: one hint was said for all).
+                    if ($state -eq 'not_managed') { Say (Msg 'doctor.qmx.hint.own' $label) }
+                    if ($state -eq 'waiting_login') { Say (Msg 'doctor.qmx.hint.login' $label) }
                 }
                 $problems += (Msg 'doctor.problem.collector' $label)
             }

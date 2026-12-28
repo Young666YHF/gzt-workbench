@@ -10,8 +10,6 @@ import { dayOf } from '../server/read/board.js';
  * it is left as it was written, for a number that was not sent for is not a place the page can go to.
  */
 
-/** The most a model may answer to a lookup, in tokens. */
-export const ANSWER_MAX_TOKENS = 2048;
 /** What a body is cut to for the model, and how far before the words that found it the cut begins. */
 export const BODY_CHARACTERS = 400;
 export const BEFORE_HIT_CHARACTERS = 150;

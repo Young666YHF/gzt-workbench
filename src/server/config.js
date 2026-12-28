@@ -56,17 +56,18 @@ const COUNTS = [
   ['qmx.latePollMs', 1000, MAX_TIMEOUT_MS],
   ['attachments.previewMaxMb', 1],
   ['attachments.remoteMaxMb', 1],
-  // The model that reads what may be a to-do: a call waits at least a second, and may answer at least a thousand and twenty-four tokens
-  // (the spec's 2.6: less comes to nothing). The day's caps are the spec's 8.6.
+  // The model that reads what may be a to-do: a call waits at least a second. Where a limit on its output is set
+  // (`ai.maxTokens`), it is at least a thousand and twenty-four tokens (the spec's 2.6: less comes to nothing); since
+  // 2026-12-28 it may be left out or null, and then the output is not limited here (`maySayNothing`). There is no
+  // cap on the calls or the tokens of a day any more: the owner asked for none.
   ['ai.timeoutMs', 1000, MAX_TIMEOUT_MS],
   ['ai.maxTokens', 1024, MAX_TIMEOUT_MS],
-  ['ai.dailyCallCap', 1],
-  ['ai.dailyTokenCap', 1],
   ['ai.batchTokens', 100, MAX_TIMEOUT_MS],
   ['ai.batchItems', 1, 50],
   ['ai.intervalMinutes', 1, MAX_TIMEOUT_MS],
   // A model asked first has a wait and an answer size of its own where it says them, counted as the one model's are.
-  // Where it says nothing of them it takes the one model's, counted in the two rows above.
+  // Where it says nothing of them it takes the one model's, counted in the two rows above. To say of the size that it
+  // has none, it writes null.
   ['ai.askedFirst[].timeoutMs', 1000, MAX_TIMEOUT_MS],
   ['ai.askedFirst[].maxTokens', 1024, MAX_TIMEOUT_MS],
   // Corporate mail: polling, raw-message and external-image limits (the spec's 6.1 and 5.5).
@@ -84,12 +85,19 @@ const COUNTS = [
 
 /**
  * The wait and the size a model may be given, from the configuration file or from the page that keeps the list of
- * models (2026-12-21): the two rows above for a model asked first, by the same least and most.
+ * models (2026-12-21): the two rows above for a model asked first, by the same least and most. The size is the one
+ * setting that may say nothing (`maySayNothing`): a model whose output is not limited.
  */
 export const MODEL_RANGES = Object.freeze({
   timeoutMs: Object.freeze([1000, MAX_TIMEOUT_MS]),
   maxTokens: Object.freeze([1024, MAX_TIMEOUT_MS]),
 });
+
+/**
+ * The settings that count something of which "nothing" is a whole answer (2026-12-28): left out or null, the setting
+ * says none. It is a model's size, of the one model and of one asked first.
+ */
+const maySayNothing = (name) => name === 'ai.maxTokens' || name === 'ai.askedFirst[].maxTokens';
 
 /**
  * Settings that name a folder or a file. One that read nothing at all used to
@@ -356,9 +364,11 @@ export function loadConfig(rootDir, { argv = [], now = Date.now } = {}) {
       // A preview is sent to the browser only up to twenty megabytes; a request from elsewhere for more than two hundred is refused.
       attachments: { wxworkDir: 'data/attachments/wxwork', dataDir: 'data/attachments', previewMaxMb: 20, remoteMaxMb: 200 },
       // The model that reads what may be a to-do, asked by the Anthropic-compatible way unless configured otherwise.
-      // It is the one asked last: `askedFirst` names the models asked before it, in their order. The caps of a day and of
-      // a call are the spec's 8.6. The keys are not here: they are in secrets/secrets.json.
-      ai: { baseUrl: 'https://open.bigmodel.cn/api/anthropic', model: 'glm-5.4', apiStyle: 'anthropic', timeoutMs: 60000, maxTokens: 2048, dailyCallCap: 30, dailyTokenCap: 200000, batchTokens: 6000, batchItems: 10, intervalMinutes: 10, askedFirst: [] },
+      // It is the one asked last: `askedFirst` names the models asked before it, in their order. How long a model may
+      // answer is not said here (2026-12-28): a model whose `maxTokens` is set is held to it, and any other is not
+      // limited by the workbench. Nothing counts the calls or the tokens of a day. The keys are not here: they are in
+      // secrets/secrets.json.
+      ai: { baseUrl: 'https://open.bigmodel.cn/api/anthropic', model: 'glm-5.4', apiStyle: 'anthropic', timeoutMs: 60000, batchTokens: 6000, batchItems: 10, intervalMinutes: 10, askedFirst: [] },
     },
     app,
   );
@@ -389,13 +399,16 @@ export function loadConfig(rootDir, { argv = [], now = Date.now } = {}) {
     // default, which is counted in its own row.
     const each = name.indexOf('[]');
     if (each === -1) {
-      counted(at(merged, name), name);
+      const value = at(merged, name);
+      // Left out or null where nothing is a whole answer.
+      if (maySayNothing(name) && (value === undefined || value === null)) continue;
+      counted(value, name);
       continue;
     }
     const list = at(merged, name.slice(0, each));
     const field = name.slice(each + '[]'.length + 1);
     if (Array.isArray(list)) list.forEach((one, index) => {
-      if (isObject(one) && one[field] !== undefined) counted(one[field], `${name.slice(0, each)}[${index}].${field}`);
+      if (isObject(one) && one[field] !== undefined && !(maySayNothing(name) && one[field] === null)) counted(one[field], `${name.slice(0, each)}[${index}].${field}`);
     });
   }
   if (merged.memwatch.exitMb <= merged.memwatch.warnMb) {
@@ -524,9 +537,8 @@ export function loadConfig(rootDir, { argv = [], now = Date.now } = {}) {
       apiStyle: merged.ai.apiStyle,
       apiKey,
       timeoutMs: merged.ai.timeoutMs,
-      maxTokens: merged.ai.maxTokens,
-      dailyCallCap: merged.ai.dailyCallCap,
-      dailyTokenCap: merged.ai.dailyTokenCap,
+      // Null where the output of the model is not limited.
+      maxTokens: merged.ai.maxTokens ?? null,
       batchTokens: merged.ai.batchTokens,
       batchItems: merged.ai.batchItems,
       intervalMinutes: merged.ai.intervalMinutes,
@@ -541,7 +553,8 @@ export function loadConfig(rootDir, { argv = [], now = Date.now } = {}) {
           baseUrl,
           apiStyle: one.apiStyle ?? merged.ai.apiStyle,
           timeoutMs: one.timeoutMs ?? merged.ai.timeoutMs,
-          maxTokens: one.maxTokens ?? merged.ai.maxTokens,
+          // What it says of its size it keeps, null too: that is its saying it has none.
+          maxTokens: (one.maxTokens === undefined ? merged.ai.maxTokens : one.maxTokens) ?? null,
           apiKey: keysOfOtherAddresses.get(host) ?? (host === oneHost ? apiKey : ''),
         };
       }),

@@ -57,8 +57,10 @@ test('no function is defined twice, and the system is asked in lib\\common.ps1 a
   }
   // A rehearsal answers the questions to the system by appending functions of the same names to its copy of
   // lib\common.ps1. That reaches the installer only if each of them is defined there, and nowhere after it.
-  const questions = ['Get-MachineFacts', 'Get-FreeMemoryBytes', 'Get-PortOwner', 'Get-TaskState', 'Enable-Task', 'Disable-Task', 'Open-WorkbenchPage', 'Get-PythonCommand', 'Save-WebFile', 'Get-HealthAnswer'];
+  const questions = ['Get-MachineFacts', 'Get-FreeMemoryBytes', 'Get-PortOwner', 'Get-TaskState', 'Enable-Task', 'Disable-Task', 'Open-WorkbenchPage', 'Get-PythonCommand', 'Save-WebFile', 'Get-HealthAnswer', 'Get-ProcessesNamed', 'End-Process', 'Find-ChannelClient', 'Get-ClientFromProcesses', 'Get-ClientFromShortcuts', 'Get-InstalledPrograms'];
   for (const name of questions) assert.equal(owners.get(name), 'lib/common.ps1', `${name} is asked of the system in ${owners.get(name)}`);
+  // The names of the tasks of this root carry the suffix, whichever of them is asked for.
+  for (const which of ['workbench', 'wecom', 'qmxArchive', 'qmxWatchdog']) assert.match(source('lib/common.ps1'), new RegExp(`\\[ValidateSet\\([^\\]]*'${which}'`, 'u'), `Get-TaskName does not know ${which}`);
 });
 
 test('nothing in the installer removes a file, wants administrator rights, or installs with npm ci', () => {

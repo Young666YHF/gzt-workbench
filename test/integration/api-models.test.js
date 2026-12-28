@@ -354,3 +354,32 @@ test('asking one model again now forgets what was remembered of that one alone: 
   assert.equal((await c.post(`/api/system/models/${home}/resume`, {})).statusCode, 200);
   assert.deepEqual(chain.state().map((one) => one.id !== home), [true], 'the other still rests');
 });
+
+test('a model whose size is not set is limited to nothing (2026-12-28): it comes without one from the page, a change takes it off a model or gives it back, and the list says which', async (t) => {
+  const { c, requests } = await signedIn(t);
+  const { maxTokens, ...unsized } = NEW;
+  void maxTokens;
+  const added = await c.post('/api/system/models', unsized);
+  assert.deepEqual([added.statusCode, added.json().model.maxTokens], [201, null]);
+  const id = added.json().model.id;
+  // Said as null is the same as not said.
+  const asNull = await c.post('/api/system/models', { ...NEW, baseUrl: 'https://third.example', maxTokens: null });
+  assert.equal(asNull.json().model.maxTokens, null);
+  // Taken off a model that had one from the file, and given back by one change.
+  const home = (await c.get('/api/system/models')).json().models[0];
+  assert.equal(home.maxTokens, 4096);
+  const cleared = await c.patch(`/api/system/models/${home.id}`, { maxTokens: null });
+  assert.deepEqual([cleared.statusCode, cleared.json().model.maxTokens], [200, null]);
+  const again = await c.patch(`/api/system/models/${home.id}`, { maxTokens: 8192 });
+  assert.deepEqual([again.statusCode, again.json().model.maxTokens], [200, 8192]);
+  // What is not a size is refused as before: under a thousand and twenty-four, a nought, or a number in quotes.
+  for (const bad of [1023, 0, '2048']) {
+    assert.deepEqual([(await c.patch(`/api/system/models/${id}`, { maxTokens: bad })).statusCode, (await c.post('/api/system/models', { ...unsized, baseUrl: 'https://fourth.example', maxTokens: bad })).statusCode], [400, 400]);
+  }
+  // A model is tested with a little asked for whatever its size: the test says whether it can be reached, not what it allows.
+  await c.patch(`/api/system/models/${home.id}`, { maxTokens: null });
+  const tested = await c.post(`/api/system/models/${home.id}/test`, {});
+  assert.deepEqual([tested.statusCode, tested.json().ok, requests.at(-1).body.max_tokens], [200, true, 64]);
+  // The usage of the day tells what was used, and has no caps to set it against.
+  assert.equal('caps' in (await c.get('/api/system/usage')).json(), false);
+});

@@ -16,12 +16,17 @@
     the first place the launcher looks.
 .PARAMETER Root
     The installation root. Default: two levels above this script.
+.PARAMETER TaskSuffix
+    What is appended to the names of both tasks (GztQmxArchive and GztQmxWatchdog): letters, digits,
+    underscore, dot and dash, 64 characters at most. A second installation beside the first gives its
+    own, so that each reaches its own tasks and never the other's. Default: nothing.
 #>
 param(
     [ValidateSet('install', 'uninstall', 'status')][string]$Action = 'status',
     [string]$PythonW,
     [string]$Node,
-    [string]$Root
+    [string]$Root,
+    [string]$TaskSuffix = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -30,6 +35,7 @@ $ErrorActionPreference = 'Stop'
 # When this file is dot-sourced (by tests) only the functions are loaded.
 $script:TaskFolder = $PSScriptRoot
 $script:TaskNames = @('GztQmxArchive', 'GztQmxWatchdog')
+$script:Suffix = ''
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
 
 # Every call that changes or asks the Task Scheduler goes through this table. A test replaces
@@ -62,8 +68,15 @@ function Test-SameFile {
     } catch { return $false }
 }
 
+# The name of a task as the Task Scheduler knows it: the name of this collector's task with the suffix after it.
+function Get-TaskFullName {
+    param([string]$Base)
+    return ($Base + $script:Suffix)
+}
+
 function Show-Tasks {
-    foreach ($name in $script:TaskNames) {
+    foreach ($base in $script:TaskNames) {
+        $name = Get-TaskFullName $base
         $task = & $script:TaskApi.Get $name
         if ($null -eq $task) { Write-Host ('[qmx] scheduled task ' + $name + ': NOT INSTALLED'); continue }
         $info = & $script:TaskApi.Info $name
@@ -103,13 +116,13 @@ function Install-Tasks {
     $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     $definitions = @(
         @{
-            Name = 'GztQmxArchive'; Minutes = 1; LimitMinutes = 10; Execute = $PythonW
+            Name = (Get-TaskFullName 'GztQmxArchive'); Minutes = 1; LimitMinutes = 10; Execute = $PythonW
             Arguments = ('-X utf8 "{0}" --config "{1}"' -f $syncScript, $config)
             WorkingDirectory = (Split-Path -Parent $syncScript)
             Description = 'Reads what the chat capture collector wrote into the local archive, every minute.'
         },
         @{
-            Name = 'GztQmxWatchdog'; Minutes = 5; LimitMinutes = 5; Execute = 'wscript.exe'
+            Name = (Get-TaskFullName 'GztQmxWatchdog'); Minutes = 5; LimitMinutes = 5; Execute = 'wscript.exe'
             Arguments = ('"{0}"' -f $starter)
             WorkingDirectory = $script:TaskFolder
             Description = 'Looks every five minutes after the chat capture collector and starts it through its launcher when needed.'
@@ -127,7 +140,8 @@ function Install-Tasks {
 }
 
 function Uninstall-Tasks {
-    foreach ($name in $script:TaskNames) {
+    foreach ($base in $script:TaskNames) {
+        $name = Get-TaskFullName $base
         if ($null -eq (& $script:TaskApi.Get $name)) {
             Write-Host ('[qmx] scheduled task ' + $name + ' was not installed.')
             continue
@@ -142,6 +156,12 @@ function Invoke-TaskSetup {
     if ([string]::IsNullOrWhiteSpace($Root)) { $Root = (Resolve-Path -LiteralPath (Join-Path $script:TaskFolder '..\..')).Path }
     if ([string]::IsNullOrWhiteSpace($PythonW)) { $PythonW = Join-Path $Root 'runtime\python\pythonw.exe' }
     if ([string]::IsNullOrWhiteSpace($Node)) { $Node = Join-Path $Root 'runtime\node\node.exe' }
+    # Only what a task name can hold, and what another script that passes it on can carry as one word.
+    if ($TaskSuffix -notmatch '^[A-Za-z0-9_.-]{0,64}$') {
+        Write-Host '[qmx] the task suffix may hold letters, digits, underscore, dot and dash only, 64 characters at most; nothing was done.'
+        return 1
+    }
+    $script:Suffix = $TaskSuffix
     switch ($Action) {
         'install' { return (Install-Tasks -PythonW $PythonW -Node $Node -Root $Root) }
         'uninstall' { return (Uninstall-Tasks) }

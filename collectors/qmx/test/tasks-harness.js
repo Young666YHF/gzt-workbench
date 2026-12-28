@@ -38,7 +38,7 @@ function Install-StandIns {
 }
 switch ($Mode) {
   'run' {
-    . $env:QMX_TEST_SCRIPT -Action $env:QMX_TEST_ACTION -PythonW $env:QMX_TEST_PYTHONW -Node $env:QMX_TEST_NODE -Root $env:QMX_TEST_ROOT
+    . $env:QMX_TEST_SCRIPT -Action $env:QMX_TEST_ACTION -PythonW $env:QMX_TEST_PYTHONW -Node $env:QMX_TEST_NODE -Root $env:QMX_TEST_ROOT -TaskSuffix $env:QMX_TEST_SUFFIX
     Install-StandIns
     $all = @(Invoke-TaskSetup 6>&1)
     $codes = @($all | Where-Object { $_ -is [int] })

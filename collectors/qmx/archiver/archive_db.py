@@ -273,18 +273,20 @@ def conv_type_name(conv_type):
     return CONV_TYPE_MAP.get(ct, "other")
 
 
+def run_system_program(args):
+    """运行系统自带的一个程序，返回它的退出码和它写出的东西。写出的东西按宽松的方式读：在非英文的 Windows 上，
+    whoami 和 icacls 用系统的代码页写，在 Python 的 UTF-8 模式下严格读会在真实机器上失败（2026-12-25 实测）。
+    用到的只有安全标识符和退出码，那些文字本身不看。"""
+    out = subprocess.run(args, capture_output=True, check=False, creationflags=0x08000000)
+    return out.returncode, (out.stdout or b"").decode("utf-8", errors="replace")
+
+
 def current_user_sid():
     """当前用户的安全标识符（不是不带域的用户名）：来自 whoami 的 CSV 行。失败时抛错。"""
-    out = subprocess.run(
-        [_WHOAMI, "/user", "/fo", "csv", "/nh"],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=0x08000000,
-    )
-    found = re.findall(r"S-\d+(?:-\d+)+", out.stdout or "")
-    if out.returncode != 0 or len(found) != 1:
-        raise RuntimeError("could not read the user identifier (whoami exit code %s)" % out.returncode)
+    code, written = run_system_program([_WHOAMI, "/user", "/fo", "csv", "/nh"])
+    found = re.findall(r"S-\d+(?:-\d+)+", written)
+    if code != 0 or len(found) != 1:
+        raise RuntimeError("could not read the user identifier (whoami exit code %s)" % code)
     return found[0]
 
 
@@ -293,15 +295,9 @@ def restrict_dir_acl(path):
     if not os.path.isdir(path):
         raise FileNotFoundError("archive folder is missing: %s" % os.path.basename(path))
     sid = current_user_sid()
-    out = subprocess.run(
-        [_ICACLS, path, "/inheritance:r", "/grant:r", "*%s:(OI)(CI)F" % sid],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=0x08000000,
-    )
-    if out.returncode != 0:
-        raise RuntimeError("icacls failed with exit code %s" % out.returncode)
+    code, _written = run_system_program([_ICACLS, path, "/inheritance:r", "/grant:r", "*%s:(OI)(CI)F" % sid])
+    if code != 0:
+        raise RuntimeError("icacls failed with exit code %s" % code)
 
 
 class SingleInstanceLock:

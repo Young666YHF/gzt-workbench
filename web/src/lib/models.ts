@@ -18,7 +18,8 @@ export type ModelEntry = {
   baseUrl: string;
   model: string;
   timeoutMs: number;
-  maxTokens: number;
+  /** The most the model may answer, in tokens; null where the workbench does not limit it (2026-12-28). */
+  maxTokens: number | null;
   enabled: boolean;
   purposes: ModelPurposes;
 };
@@ -51,7 +52,7 @@ export type ModelsAnswer = { source: 'file' | 'page'; models: ModelShown[] };
 export type ProbeAnswer = { ok: true; tookMs: number; said: string } | { ok: false; tookMs: number; kind: string; status: number };
 
 /** A model as the page sends it to add one, and (in part) to change one. */
-export type ModelInput = { label: string; apiStyle: ModelStyle; baseUrl: string; model: string; timeoutMs: number; maxTokens: number; apiKey?: string };
+export type ModelInput = { label: string; apiStyle: ModelStyle; baseUrl: string; model: string; timeoutMs: number; maxTokens: number | null; apiKey?: string };
 
 /** A phrase of this page whose room cannot be broken at: a line ends between phrases, not inside one. */
 const unbroken = (phrase: string) => phrase.replaceAll(' ', '\u00a0');
@@ -166,7 +167,6 @@ export function usageWords(state: Usage['state'], usable: number | null): string
     ok: usable === null ? '可以用' : usable === 1 ? '可以用（只问 1 个模型）' : `可以用（按顺序问 ${usable} 个模型）`,
     off: '整体已关闭，只剩规则那一层',
     'no key': '没有可用的模型，只剩规则那一层',
-    'over the cap': '今天的额度用完了，剩下的走规则待办',
   };
   return WORDS[state];
 }
@@ -204,7 +204,7 @@ export function hostShown(baseUrl: string): string {
   }
 }
 
-/** How long a model is waited for, and how much it may answer: two phrases, each of which the page keeps whole on a line. */
-export function sizePhrases(model: { timeoutMs: number; maxTokens: number }): string[] {
-  return [`最多等 ${model.timeoutMs / 1000} 秒`, `最多答 ${model.maxTokens} 个 token`];
+/** How long a model is waited for, and how much it may answer: two phrases, each of which the page keeps whole on a line. Where no limit is set, that is what the second phrase says. */
+export function sizePhrases(model: { timeoutMs: number; maxTokens: number | null }): string[] {
+  return [`最多等 ${model.timeoutMs / 1000} 秒`, model.maxTokens === null ? '回答长短不限' : `最多答 ${model.maxTokens} 个 token`];
 }

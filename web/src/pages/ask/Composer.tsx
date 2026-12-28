@@ -157,7 +157,6 @@ export function Composer({ now, thread, answering, overview, notice, onSent, onS
   const tooMuch = tooLong(draft, most);
   const nothing = draft.trim() === '' && !(summary && !revision);
   const scope = requestFor(mode, { channel, span, period, custom, now }, thread);
-  const settings = overview?.settings ?? { dailyAsks: 50, dailyTokens: 500_000, format: '' };
   const placeholder = !summary ? LOOKUP_PLACEHOLDER : revision ? REVISION_PLACEHOLDER : DRAFT_PLACEHOLDER;
   const label = !summary ? '问' : revision ? '改' : '开始写';
 
@@ -204,7 +203,7 @@ export function Composer({ now, thread, answering, overview, notice, onSent, onS
   const canSend = scope !== null && !tooMuch && !nothing;
   const hold = answering && !begins;
   // The token figure of the day is written in the words of the usage line.
-  const usage = overview === null ? null : usageWords(overview.today, settings);
+  const usage = overview === null ? null : usageWords(overview.today);
 
   return (
     <div className="shrink-0 px-4 pt-2 pb-3">
@@ -216,11 +215,6 @@ export function Composer({ now, thread, answering, overview, notice, onSent, onS
       {refused !== null && (
         <p role="alert" className="mb-2 flex flex-wrap items-center gap-x-2 text-xs leading-5 text-negative">
           <span>{refused.words}</span>
-          {refused.link === 'settings' && (
-            <button type="button" onClick={() => onSettings(null)} className={sentenceLink}>
-              问答设置
-            </button>
-          )}
           {refused.link === 'system' && (
             <Link to="/system" className={sentenceLink}>
               去系统页
@@ -321,7 +315,7 @@ export function Composer({ now, thread, answering, overview, notice, onSent, onS
       </p>
       {usage !== null && (
         <p className="mt-1 text-xs leading-5 text-muted">
-          {/* The usage of the day against the allowance is the way to the settings of the page. */}
+          {/* The usage of the day is the way to the settings of the page (the format of a summary). */}
           <button ref={usageButton} type="button" onClick={() => onSettings(usageButton.current)} className={sentenceLink}>
             {usage}
           </button>

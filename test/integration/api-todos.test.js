@@ -282,7 +282,7 @@ test('a conversation that is included again has its messages scored too', async 
   await c.patch('/api/system/todo', { excluded: [chat] });
   const engine = createTodoEngine({
     db,
-    config: { ai: { baseUrl: 'https://model.invalid', model: 'glm-5.4', apiKey: '', timeoutMs: 1000, maxTokens: 2048, dailyCallCap: 30, dailyTokenCap: 200000, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } },
+    config: { ai: { baseUrl: 'https://model.invalid', model: 'glm-5.4', apiKey: '', timeoutMs: 1000, maxTokens: 2048, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } },
     llm: { ready: () => false, ask: async () => ({ text: '{"items":[]}', inputTokens: 0, outputTokens: 0, tookMs: 1, model: 'glm-5.4' }) },
     now: () => BASE,
     publish: () => {},
@@ -305,7 +305,7 @@ test('including a conversation and rewinding its water mark are one act: a faile
   const late = seed.message(chat, { text: '请于明天17:00前提交报表', from: bob, at: BASE + 1000 });
   const engine = createTodoEngine({
     db,
-    config: { ai: { baseUrl: 'https://model.invalid', model: 'glm-5.4', apiKey: '', timeoutMs: 1000, maxTokens: 2048, dailyCallCap: 30, dailyTokenCap: 200000, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } },
+    config: { ai: { baseUrl: 'https://model.invalid', model: 'glm-5.4', apiKey: '', timeoutMs: 1000, maxTokens: 2048, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } },
     llm: { ready: () => false, ask: async () => ({ text: '{"items":[]}', inputTokens: 0, outputTokens: 0, tookMs: 1, model: 'glm-5.4' }) },
     now: () => BASE,
     publish: () => {},

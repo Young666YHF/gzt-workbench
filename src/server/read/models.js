@@ -24,7 +24,7 @@ export function modelsView(db, { store, chain, now = Date.now() }) {
   const asking = restingOf('ask');
   const dayStart = new Date(now).setHours(0, 0, 0, 0);
   // What the calls of a purpose answered today, and what they spent. A call the chain passed over is no answer: it has
-  // its line, and what it spent is counted by the asking page, which has an allowance of its own.
+  // its line, and what it spent is in the asking page's count of tokens all the same.
   const answeredOn = db.prepare(`SELECT count(*) AS calls, COALESCE(sum(input_tokens + output_tokens), 0) AS tokens FROM ai_jobs WHERE at >= ? AND kind = ? AND status = 'ok' AND ${openQuestion()}`);
   // The last answer is of either purpose: the page says of a model when it last answered at all. (A test of the model is no answer.)
   const lastOk = db.prepare(`SELECT max(at) AS at FROM ai_jobs WHERE kind IN ('extract', 'ask') AND status = 'ok' AND ${openQuestion()}`);

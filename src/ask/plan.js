@@ -12,8 +12,6 @@ import { dayKey, dayOf } from '../server/read/board.js';
  * the text, and the text can hold the question).
  */
 
-/** The most a model may answer to a plan, in tokens: a plan is a few lines. */
-export const PLAN_MAX_TOKENS = 1024;
 /** The times the page lets a question be narrowed to. */
 export const SPANS = ['all', 'today', 'yesterday', 'week', 'lastWeek', 'month'];
 

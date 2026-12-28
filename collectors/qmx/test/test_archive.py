@@ -317,10 +317,24 @@ class AclTests(unittest.TestCase):
             calls.append(list(cmd))
             name = os.path.basename(str(cmd[0]).replace("\\", "/"))
             if name == "whoami.exe":
-                return mock.Mock(returncode=whoami_status, stdout='"COMPUTER\\fixture","%s"\r\n' % SID if whoami_status == 0 else "", stderr="")
-            return mock.Mock(returncode=icacls_status, stdout="", stderr="")
+                return mock.Mock(returncode=whoami_status, stdout=('\"COMPUTER\\fixture\",\"%s\"\r\n' % SID).encode("ascii") if whoami_status == 0 else b"", stderr=b"")
+            return mock.Mock(returncode=icacls_status, stdout=b"", stderr=b"")
 
         return calls, fake_run
+
+    def test_what_the_programs_write_in_the_code_page_of_the_system_is_read_without_failing(self):
+        # On a Windows whose language is not English, whoami and icacls write in the code page of the system, which
+        # is not UTF-8; under the UTF-8 mode of Python a strict reading of it failed on a real machine (2026-12-25).
+        # Only the identifier and the exit code are wanted; the words themselves are never looked at.
+        def fake_run(cmd, **kwargs):
+            name = os.path.basename(str(cmd[0]).replace("\\", "/"))
+            if name == "whoami.exe":
+                return mock.Mock(returncode=0, stdout=b'\"\xbf\xbd\xa1\xa4\xbc\xc6\xcb\xe3\xbb\xfa\",\"' + SID.encode("ascii") + b'\"\r\n', stderr=b"")
+            return mock.Mock(returncode=0, stdout=b"\xb2\xd9\xd7\xf7\xb3\xc9\xb9\xa6\xa1\xa3\r\n", stderr=b"")
+
+        with mock.patch.object(archive_db.subprocess, "run", fake_run):
+            self.assertEqual(archive_db.current_user_sid(), SID)
+            archive_db.restrict_dir_acl(self.target)
 
     def test_the_folder_is_restricted_by_security_identifier_with_full_path_programs(self):
         calls, fake_run = self.run_with()

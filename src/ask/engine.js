@@ -6,13 +6,11 @@ import { dayOf, startOfDay } from '../server/read/board.js';
 import { inTransaction } from '../sync/store.js';
 import { LlmError } from '../todo/llm.js';
 import { recipientOf } from '../todo/who.js';
-import { ANSWER_MAX_TOKENS, FALLBACK_NOT_FOUND_TEXT, NOT_A_LOOKUP_TEXT, NOT_FOUND_TEXT, citedIn, cutAround, isNothing, lookupInput, numberedLine, outsideText, uselessAnswer } from './answer.js';
+import { FALLBACK_NOT_FOUND_TEXT, NOT_A_LOOKUP_TEXT, NOT_FOUND_TEXT, citedIn, cutAround, isNothing, lookupInput, numberedLine, outsideText, uselessAnswer } from './answer.js';
 import { findForAsking } from './lookup.js';
-import { PLAN_MAX_TOKENS, SPANS, UnreadablePlan, fallbackPlan, momentOf, offeredDays, parsePlan, planInput, realDay } from './plan.js';
+import { SPANS, UnreadablePlan, fallbackPlan, momentOf, offeredDays, parsePlan, planInput, realDay } from './plan.js';
 import { summaryFacts, summaryInput } from './summary.js';
 import { AskRefusal, MOST_TURNS } from './store.js';
-
-export { ANSWER_MAX_TOKENS };
 
 /**
  * The engine of the asking page (2026-12-22): a turn is kept first and answered in the background, one turn at a
@@ -201,21 +199,19 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
   };
 
   /**
-   * One call of a model through the chain, written down as it is made. Before it, the list is looked at again and the
-   * day's tokens are set against the allowance: what is used, what this call says, and what it may answer at the most.
-   * @param {{ dayStart: number, spent: { input: number, output: number }, modelId: string, model: string }} context
-   * @param {{ system: string, user: string, maxTokens: number, check: (text: string) => boolean, items?: number }} input
+   * One call of a model through the chain, written down as it is made. Before it, the list is looked at again. How
+   * much the model may answer is its own to say (2026-12-28): nothing here cuts it shorter, and no allowance is spent.
+   * @param {{ spent: { input: number, output: number }, modelId: string, model: string }} context
+   * @param {{ system: string, user: string, check: (text: string) => boolean, items?: number }} input
    */
-  const call = async (context, { system, user, maxTokens, check, items = 0 }) => {
+  const call = async (context, { system, user, check, items = 0 }) => {
     if (stopped) throw STOPPED;
     if (chain.ready('ask') !== true) throw new TurnFailure('no model');
-    const cost = [...system].length + [...user].length + maxTokens;
-    if (store.tokensToday(context.dayStart) + cost > store.settings().dailyTokens) throw new TurnFailure('ask limit');
     const hash = createHash('sha256').update(`${system}\n${user}`).digest('hex');
     controller = new AbortController();
     let answer;
     try {
-      answer = await chain.ask({ system, user, purpose: 'ask', check, limits: { maxTokens, temperature: TEMPERATURE }, signal: controller.signal });
+      answer = await chain.ask({ system, user, purpose: 'ask', check, limits: { temperature: TEMPERATURE }, signal: controller.signal });
     } catch (err) {
       if (stopped) throw STOPPED;
       context.modelId = typeof err?.modelId === 'string' ? err.modelId : context.modelId;
@@ -318,7 +314,7 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
         span: turn.request.span,
         earlier: earlier.turns.map((one) => ({ question: one.turn.question, words: (one.turn.request.words ?? []).flat(), answer: one.whole ? one.turn.answer : '' })),
       });
-      planned = await call(context, { ...input, maxTokens: PLAN_MAX_TOKENS, check: reads });
+      planned = await call(context, { ...input, check: reads });
       plan = parsePlan(planned.text);
     } catch (err) {
       // No model could plan: the question is paired off by the workbench.
@@ -390,7 +386,7 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
       return { id: Number(todo.id), n };
     });
     const input = lookupInput({ question: turn.question, today: offered.today, lines, earlier: talk, dayMiss: found.dateMiss === true });
-    const answer = await call(context, { ...input, maxTokens: ANSWER_MAX_TOKENS, items: again.length + around.length + found.hits.length, check: (text) => !uselessAnswer(text) });
+    const answer = await call(context, { ...input, items: again.length + around.length + found.hits.length, check: (text) => !uselessAnswer(text) });
     let text = String(answer.text ?? '').trim();
     if (uselessAnswer(text)) {
       ofNoUse(answer);
@@ -443,7 +439,7 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
       until,
     });
     const most = facts.lines.length;
-    const answer = await call(context, { ...input, maxTokens: ANSWER_MAX_TOKENS, items: facts.lines.filter((one) => one.kind === 'message').length, check: (text) => !uselessAnswer(text) && citedIn(text, most).length > 0 });
+    const answer = await call(context, { ...input, items: facts.lines.filter((one) => one.kind === 'message').length, check: (text) => !uselessAnswer(text) && citedIn(text, most).length > 0 });
     const text = String(answer.text ?? '').trim();
     if (uselessAnswer(text)) {
       ofNoUse(answer);
@@ -473,7 +469,7 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
   /** Answers one turn and writes it down; nothing that goes wrong here goes further. */
   async function run(turnId) {
     const started = now();
-    const context = { dayStart: startOfDay(started), spent: { input: 0, output: 0 }, modelId: '', model: '', searched: 0 };
+    const context = { spent: { input: 0, output: 0 }, modelId: '', model: '', searched: 0 };
     const spent = () => ({ inputTokens: context.spent.input, outputTokens: context.spent.output });
     // The turn is read inside the try (2026-12-23, found in review): a read that throws must not skip the end that lets the next turn start.
     let turn = null;
@@ -482,8 +478,6 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
       if (stopped || turn === undefined) return;
       store.updateTurn(turnId, { status: 'working' });
       publish({ what: 'turn', thread: turn.threadId, turn: turnId });
-      // The day's turns are counted again as the turn begins: what was let in when there was room may have none now.
-      if (store.askedToday(context.dayStart) > store.settings().dailyAsks) throw new TurnFailure('ask limit');
       const outcome = turn.request.kind === 'summary' ? await writeSummary(turn, context) : await lookUp(turn, context);
       if (stopped) return;
       store.updateTurn(turnId, {
@@ -539,7 +533,7 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
    * Keeps a turn and queues it. Nothing of it is sent here: the turn is answered in the background.
    * @param {{ threadId: number | null, question: string, request: object }} asked `threadId` null begins a thread
    * @returns {{ thread: object, turn: object }}
-   * @throws {AskRefusal} 404 where the thread is not there; 409 `ask no model`, `ask busy`, `ask full`, `ask limit`
+   * @throws {AskRefusal} 404 where the thread is not there; 409 `ask no model`, `ask busy`, `ask full`
    */
   const ask = ({ threadId = null, question, request }) => {
     if (stopped) throw new AskRefusal(503, 'asking unavailable');
@@ -561,7 +555,6 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
     if (turns.some((one) => one.status === 'waiting' || one.status === 'working')) throw new AskRefusal(409, 'ask busy');
     if (turns.length >= MOST_TURNS) throw new AskRefusal(409, 'ask full');
     if (queue.length >= MOST_QUEUED) throw new AskRefusal(409, 'ask full');
-    if (store.askedToday(startOfDay(at)) >= store.settings().dailyAsks) throw new AskRefusal(409, 'ask limit');
     const made = inTransaction(db, () => {
       const id = thread === undefined ? store.makeThread({ kind: wanted.kind, title: titleOf(wanted, question), now: at }) : thread.id;
       return { id, turnId: store.addTurn(id, { question: String(question ?? ''), request: wanted, now: at }) };
@@ -632,11 +625,10 @@ export function createAskEngine({ db, chain, store, logger, hub, now = Date.now,
       return count;
     },
 
-    /** Today's count against the allowance. */
+    /** Today's count: told, and set against nothing (2026-12-28). */
     today() {
       const dayStart = startOfDay(now());
-      const { dailyAsks, dailyTokens } = store.settings();
-      return { asks: store.askedToday(dayStart), tokens: store.tokensToday(dayStart), limit: { asks: dailyAsks, tokens: dailyTokens } };
+      return { asks: store.askedToday(dayStart), tokens: store.tokensToday(dayStart) };
     },
   };
 }

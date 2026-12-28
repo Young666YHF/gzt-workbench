@@ -31,7 +31,7 @@ function layout() {
   return { root, qmx, script: path.join(qmx, 'register-task.ps1'), pythonw, node, nodeNote: path.join(root, 'config', 'node.txt') };
 }
 
-function run(l, { action = 'install', pythonw = l.pythonw, node = l.node, installed = '' } = {}) {
+function run(l, { action = 'install', pythonw = l.pythonw, node = l.node, installed = '', suffix = '' } = {}) {
   const out = path.join(l.root, 'out.json');
   const calls = path.join(l.root, 'calls.txt');
   fs.writeFileSync(calls, '', 'utf8');
@@ -39,7 +39,7 @@ function run(l, { action = 'install', pythonw = l.pythonw, node = l.node, instal
   fs.writeFileSync(harness, HARNESS, 'ascii');
   const result = spawnSync(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', harness, '-Mode', 'run'], {
     encoding: 'utf8', windowsHide: true, timeout: 90000,
-    env: { ...process.env, QMX_TEST_SCRIPT: l.script, QMX_TEST_OUT: out, QMX_TEST_CALLS: calls, QMX_TEST_ACTION: action, QMX_TEST_PYTHONW: pythonw, QMX_TEST_NODE: node, QMX_TEST_ROOT: l.root, QMX_TEST_INSTALLED: installed },
+    env: { ...process.env, QMX_TEST_SCRIPT: l.script, QMX_TEST_OUT: out, QMX_TEST_CALLS: calls, QMX_TEST_ACTION: action, QMX_TEST_PYTHONW: pythonw, QMX_TEST_NODE: node, QMX_TEST_ROOT: l.root, QMX_TEST_INSTALLED: installed, QMX_TEST_SUFFIX: suffix },
   });
   assert.equal(result.error, undefined, 'PowerShell did not run');
   const recorded = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -106,6 +106,41 @@ test('status and uninstall work on the tasks by name', () => {
   assert.equal(removed.lines.some((line) => line.includes('GztQmxArchive') && line.includes('was not installed')), true);
 });
 
+test('a second installation beside the first reaches its own tasks by the suffix, and never the first one\'s', async (t) => {
+  const l = layout();
+  const beside = run(l, { suffix: '_rehearsal' });
+  assert.equal(beside.code, 0, beside.stderr);
+  assert.deepEqual(beside.recorded.filter((r) => r.kind === 'register').map((r) => r.name), ['GztQmxArchive_rehearsal', 'GztQmxWatchdog_rehearsal']);
+  // Each name is made of the name of this collector's task and the suffix, whatever the suffix holds.
+  assert.deepEqual(run(l, { suffix: 'A1.2-3_test' }).recorded.filter((r) => r.kind === 'register').map((r) => r.name), ['GztQmxArchiveA1.2-3_test', 'GztQmxWatchdogA1.2-3_test']);
+  assert.deepEqual(run(l, { suffix: 'x'.repeat(64) }).recorded.map((r) => r.name), ['GztQmxArchive' + 'x'.repeat(64), 'GztQmxWatchdog' + 'x'.repeat(64)]);
+
+  await t.test('status and uninstall look for the tasks with the suffix, and only for those', () => {
+    const shown = run(l, { action: 'status', installed: 'GztQmxArchive_rehearsal,GztQmxArchive', suffix: '_rehearsal' });
+    assert.equal(shown.code, 0, shown.stderr);
+    assert.equal(shown.lines.filter((line) => line.includes('NOT INSTALLED')).length, 1);
+    assert.equal(shown.lines.some((line) => line.includes('GztQmxArchive_rehearsal') && line.includes('Ready')), true);
+    assert.equal(shown.lines.some((line) => line.includes('GztQmxArchive:')), false, 'the task of the installation beside it was looked at');
+    const removed = run(l, { action: 'uninstall', installed: 'GztQmxArchive_rehearsal,GztQmxArchive,GztQmxWatchdog', suffix: '_rehearsal' });
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.deepEqual(removed.recorded, [{ kind: 'unregister', name: 'GztQmxArchive_rehearsal' }]);
+    assert.equal(removed.lines.some((line) => line.includes('GztQmxWatchdog_rehearsal') && line.includes('was not installed')), true);
+    assert.equal(removed.lines.some((line) => !line.includes('_rehearsal')), false, 'a line about a task of the installation beside it: ' + removed.lines.join(' / '));
+  });
+
+  await t.test('a suffix a task name cannot hold is refused before anything is registered or taken away', () => {
+    for (const bad of ['with space', 'a/b', 'x'.repeat(65), '中文']) {
+      const m = layout();
+      for (const action of ['install', 'uninstall', 'status']) {
+        const refused = run(m, { action, installed: 'GztQmxArchive', suffix: bad });
+        assert.notEqual(refused.code, 0, JSON.stringify(bad) + ' was accepted with ' + action);
+        assert.deepEqual(refused.recorded, [], JSON.stringify(bad) + ': the Task Scheduler was reached with ' + action);
+        assert.ok(refused.lines.some((line) => line.includes('task suffix')), 'why it was refused is not said: ' + refused.lines.join(' / '));
+      }
+    }
+  });
+});
+
 test('install refuses what is missing and registers nothing then', async (t) => {
   const cases = {
     'pythonw': (l) => run(l, { pythonw: path.join(l.root, 'no', 'pythonw.exe') }),
@@ -167,13 +202,13 @@ test('the folder holds what the other parts call by name, and no data', () => {
   const expected = [
     'collector/agent.js', 'collector/provision.js', 'collector/server.js', 'collector/sidecar.js', 'collector/status.js', 'collector/tap.js',
     'archiver/archive_db.py', 'archiver/backfill.py', 'archiver/sync.py',
-    'launcher.ps1', 'register-task.ps1', 'start-hidden.vbs', 'supported-clients.json', 'config.example.json', 'status-reasons.json', 'README.md',
+    'launcher.ps1', 'leftovers.ps1', 'register-task.ps1', 'start-hidden.vbs', 'supported-clients.json', 'config.example.json', 'status-reasons.json', 'README.md',
   ];
   for (const name of expected) assert.ok(fs.existsSync(path.join(QMX, name)), name + ' is missing');
   // archive/ is data. It holds no code, and nothing may name a script in it.
   const archiveFolder = path.join(QMX, 'archive');
   if (fs.existsSync(archiveFolder)) assert.deepEqual(fs.readdirSync(archiveFolder).filter((name) => /\.py$|^__pycache__$/.test(name)), []);
-  for (const name of ['launcher.ps1', 'register-task.ps1', 'start-hidden.vbs', 'README.md']) {
+  for (const name of ['launcher.ps1', 'leftovers.ps1', 'register-task.ps1', 'start-hidden.vbs', 'README.md']) {
     assert.equal(fs.readFileSync(path.join(QMX, name), 'utf8').includes('archive\\sync.py'), false, name + ' names a script in the data folder');
   }
   const example = path.join(tmpDir('layout'), 'config.json');

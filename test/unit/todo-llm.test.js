@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createLlm, coversBatch, extractInput, InvalidOutput, LlmError, parseExtract } from '../../src/todo/llm.js';
+import { createLlm, coversBatch, extractInput, InvalidOutput, LlmError, MOST_OUTPUT_TOKENS, parseExtract } from '../../src/todo/llm.js';
 import { serve } from '../helpers/loopback.js';
 
 /**
@@ -567,4 +567,266 @@ test('an answer that came and is of no use (cut by the limit of the output, or w
   await assert.rejects(notJson.ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'shape' && err.spent === undefined);
   const refused = createLlm({ ...openAiSettings(), fetch: async () => responseOf('{"error":"no"}', 500) });
   await assert.rejects(refused.ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'http' && err.spent === undefined);
+});
+
+/**
+ * A model whose limit is not set (2026-12-28): the workbench asks for the most, and takes what the provider allows.
+ * Every `allowed` here is a map of the test's own: nothing is kept from one test to the next, or for the workbench.
+ */
+const UNLIMITED = { ...settings(), maxTokens: null };
+/** The steps below the most, in the order they are tried. */
+const STEPS_DOWN = [MOST_OUTPUT_TOKENS, 98304, 65536, 32768, 16384, 8192, 4096, 2048, 1024];
+const SAID = () => responseOf(bodyOf([{ type: 'text', text: 'first' }]));
+
+/**
+ * A provider that takes `most` for the output and no more: what it is asked for is kept in `asked`; asked for more, it
+ * answers what `says` gives, and what `answer` gives otherwise.
+ */
+const providerOf = (most, says, answer = SAID) => {
+  const asked = [];
+  const fetch = async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    asked.push(size);
+    return size > most ? says(size) : answer();
+  };
+  return { asked, fetch };
+};
+/** A refusal in the body the Anthropic way gives; some providers give such a body with status 200. */
+const refusedBy = (message, status = 400) => responseOf(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }), status);
+
+test('a model whose limit is not set is asked for the most any model is known to allow, in either style: nothing of the workbench cuts the answer', async () => {
+  const anthropic = providerOf(MOST_OUTPUT_TOKENS, null);
+  const one = createLlm({ ...UNLIMITED, fetch: anthropic.fetch, allowed: new Map() });
+  const openAi = providerOf(MOST_OUTPUT_TOKENS, null, () => responseOf(openAiBody()));
+  const two = createLlm({ ...openAiSettings(), maxTokens: null, fetch: openAi.fetch, allowed: new Map() });
+  const answers = [await one.ask({ system: 'S', user: 'U' }), await two.ask({ system: 'S', user: 'U' })];
+  assert.deepEqual(answers.map((answer) => [answer.text, answer.inputTokens, answer.outputTokens]), [['first', 12, 34], ['answer', 12, 34]]);
+  assert.deepEqual([anthropic.asked, openAi.asked, MOST_OUTPUT_TOKENS], [[131072], [131072], 131072]);
+  // A limit that is not set is read as none whatever it looks like: left out, empty, or a nought.
+  for (const maxTokens of [undefined, null, 0]) {
+    const { asked, fetch } = providerOf(MOST_OUTPUT_TOKENS, null);
+    await createLlm({ ...settings(), maxTokens, fetch, allowed: new Map() }).ask({ system: 'S', user: 'U' });
+    assert.deepEqual(asked, [131072]);
+  }
+});
+
+test('where the provider refuses what was asked for and names the most it allows for the output, that is asked for next, and kept for that provider, style and model', async () => {
+  const WORDS = [
+    ['max_tokens: {asked} > 64000, which is the maximum allowed number of output tokens for this model', 64000],
+    ["Invalid 'max_tokens': integer above minimum permitted value. Expected a value <= 16384, but got {asked} instead.", 16384],
+    ['Invalid max_tokens value, the valid range of max_tokens is [1, 8192]', 8192],
+    ['Expected an integer between 1 and 32768 for max_tokens', 32768],
+    ['max_tokens must be less than or equal to 8192.', 8192],
+    ['max_completion_tokens: 最大输出 token 为 98304，请调整后再试', 98304],
+    ['8192 is the maximum value for max_tokens', 8192],
+    ['max_tokens: Invalid value, should be less than or equal to 4096.', 4096],
+    // A most below the least a limit may be set to on the page is the provider's word all the same.
+    ['max_tokens: {asked} > 512, which is the maximum allowed', 512],
+  ];
+  for (const [words, most] of WORDS) {
+    for (const [client, status, answer] of [[UNLIMITED, 400, SAID], [{ ...openAiSettings(), maxTokens: null }, 200, () => responseOf(openAiBody())]]) {
+      const allowed = new Map();
+      const { asked, fetch } = providerOf(most, (size) => refusedBy(words.replace('{asked}', String(size)), status), answer);
+      const llm = createLlm({ ...client, fetch, allowed });
+      await llm.ask({ system: 'S', user: 'U' });
+      assert.deepEqual(asked, [131072, most], words);
+      // Asked for again without a question, by this one and by another made later for the same model.
+      await llm.ask({ system: 'S', user: 'U' });
+      await createLlm({ ...client, fetch, allowed }).ask({ system: 'S', user: 'U' });
+      assert.deepEqual(asked, [131072, most, most, most], words);
+    }
+  }
+});
+
+test('where the provider refuses for the output and names no number, the steps below are tried by guess until it takes one, and what it took is kept', async () => {
+  // A server that says only that the size is too large, and takes 32768.
+  const { asked, fetch } = providerOf(32768, () => refusedBy('max_tokens is too large for this model'));
+  const allowed = new Map();
+  await createLlm({ ...UNLIMITED, fetch, allowed }).ask({ system: 'S', user: 'U' });
+  assert.deepEqual(asked, [131072, 98304, 65536, 32768]);
+  await createLlm({ ...UNLIMITED, fetch, allowed }).ask({ system: 'S', user: 'U' });
+  assert.deepEqual([asked.at(-1), [...allowed.values()]], [32768, [32768]], 'what the provider took is kept, and asked for again without a question');
+});
+
+test('where the words are of the context, the step holds for that request alone: nothing is kept, and where the words name the context and the prompt, the room the prompt leaves is asked for at once', async () => {
+  // Found in review on 2026-12-28, twice: a long request lowered what every later call might answer, from the top of the ladder too.
+  const CONTEXT = 32768;
+  const asked = [];
+  // How many tokens the prompt of the call being made takes: the same over all the tries of that call.
+  let inThePrompt = 0;
+  const fetch = async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    asked.push(size);
+    const prompt = inThePrompt;
+    if (prompt + size > CONTEXT) return refusedBy(`This model's maximum context length is ${CONTEXT} tokens. However, you requested ${prompt + size} tokens (${prompt} in the messages, ${size} in the completion). Please reduce the length of the messages or completion.`);
+    return SAID();
+  };
+  const allowed = new Map();
+  const llm = createLlm({ ...UNLIMITED, fetch, allowed });
+  const ask = (prompt) => {
+    inThePrompt = prompt;
+    return llm.ask({ system: 'S', user: 'U' });
+  };
+  // The long request first: the room it leaves, in one more request, and nothing kept.
+  await ask(20000);
+  assert.deepEqual([asked, allowed.size], [[131072, 12736], 0]);
+  // A short one after is asked the most again, and gets the room it leaves.
+  asked.length = 0;
+  await ask(1000);
+  assert.deepEqual([asked, allowed.size], [[131072, 31736], 0]);
+  // The other ways of saying it: the prompt and the size against the context, and the prompt alone against it (nothing fits then).
+  const others = [
+    ['input length and `max_tokens` exceed context limit: 20000 + 131072 > 32768', [131072, 12736]],
+    ['prompt is too long: 40000 tokens > 32768 maximum', [131072]],
+  ];
+  for (const [words, said] of others) {
+    const walks = [];
+    const walk = createLlm({ ...UNLIMITED, allowed, fetch: async (url, init) => {
+      walks.push(JSON.parse(init.body).max_tokens);
+      return refusedBy(words);
+    } });
+    await assert.rejects(walk.ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'http' && err.status === 400, words);
+    assert.deepEqual([walks, allowed.size], [said, 0], words);
+  }
+  // Words of the context that name no number: the next step down is the guess, for that request alone.
+  const guessed = [];
+  const odd = createLlm({ ...UNLIMITED, allowed, fetch: async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    guessed.push(size);
+    return size > 16384 ? refusedBy('the request exceeds the available context size, please reduce max_tokens or the messages') : SAID();
+  } });
+  await odd.ask({ system: 'S', user: 'U' });
+  assert.deepEqual([guessed, allowed.size], [[131072, 98304, 65536, 32768, 16384], 0]);
+});
+
+test('a number the provider names is not written over by a guess: not later in the same call, nor by a call that was in flight; and a number named below a kept one replaces it', async () => {
+  // Found in review on 2026-12-28: a provider that names its cap and limits the context too.
+  const CONTEXT = 81920;
+  const CAP = 64000;
+  const asked = [];
+  let inThePrompt = 0;
+  const fetch = async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    asked.push(size);
+    const prompt = inThePrompt;
+    if (size > CAP) return refusedBy(`max_tokens: ${size} > ${CAP}, which is the maximum allowed number of output tokens for this model`);
+    if (prompt + size > CONTEXT) return refusedBy(`This model's maximum context length is ${CONTEXT} tokens. However, you requested ${prompt + size} tokens (${prompt} in the messages, ${size} in the completion). Please reduce the length of the messages or completion.`);
+    return SAID();
+  };
+  const allowed = new Map();
+  const llm = createLlm({ ...UNLIMITED, fetch, allowed });
+  const ask = (prompt) => {
+    inThePrompt = prompt;
+    return llm.ask({ system: 'S', user: 'U' });
+  };
+  // A long request first: the cap is named and kept, then the room the prompt leaves is asked for, and the cap stays.
+  await ask(40000);
+  assert.deepEqual([asked, [...allowed.values()]], [[131072, CAP, 41888], [CAP]]);
+  asked.length = 0;
+  await ask(1000);
+  assert.deepEqual([asked, [...allowed.values()]], [[CAP], [CAP]], 'a short prompt is asked the cap the provider named');
+
+  // Two calls in flight on one model: the one that began with nothing known does not write its guess over what the provider told the other.
+  const shared = new Map();
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const lateAsked = [];
+  const late = createLlm({ ...UNLIMITED, allowed: shared, fetch: async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    lateAsked.push(size);
+    if (size === MOST_OUTPUT_TOKENS) {
+      await gate;
+      return refusedBy('max_tokens is too large for this model');
+    }
+    return SAID();
+  } });
+  const quickAsked = [];
+  const quick = createLlm({ ...UNLIMITED, allowed: shared, fetch: async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    quickAsked.push(size);
+    return size > 32768 ? refusedBy('max_tokens: 131072 > 32768, which is the maximum allowed') : SAID();
+  } });
+  const first = late.ask({ system: 'S', user: 'U' });
+  await quick.ask({ system: 'S', user: 'U' });
+  assert.deepEqual([quickAsked, [...shared.values()]], [[131072, 32768], [32768]]);
+  release();
+  await first;
+  assert.deepEqual([lateAsked, [...shared.values()]], [[131072, 98304], [32768]], 'the guess of the call in flight writes nothing over the number the provider named');
+
+  // The provider names a smaller number below one that was kept: the provider has lowered what it allows, and the new one is kept.
+  const said = [];
+  const lowered = createLlm({ ...UNLIMITED, allowed, fetch: async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    said.push(size);
+    return size > 4096 ? refusedBy('max_tokens: 64000 > 4096, which is the maximum allowed') : SAID();
+  } });
+  await lowered.ask({ system: 'S', user: 'U' });
+  await lowered.ask({ system: 'S', user: 'U' });
+  assert.deepEqual([said, [...allowed.values()]], [[CAP, 4096, 4096], [4096]]);
+});
+
+test('a step taken by guess keeps nothing where the provider fails in another way on it, in a status or in an error body served with 200', async () => {
+  // Found in review on 2026-12-28: such a failure was taken for the provider accepting the step.
+  for (const status of [429, 503, 404, 500, 401]) {
+    const asked = [];
+    const fetch = async (url, init) => {
+      const size = JSON.parse(init.body).max_tokens;
+      asked.push(size);
+      return size === 131072 ? refusedBy('max_tokens is too large for this model') : responseOf('{"error":"busy"}', status);
+    };
+    const allowed = new Map();
+    await assert.rejects(createLlm({ ...UNLIMITED, fetch, allowed }).ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'http' && err.status === status, String(status));
+    assert.deepEqual([asked, allowed.size], [[131072, 98304], 0], String(status));
+  }
+  // Eight refusals about something else and a rate limit at the least of the ladder: the model is not left at 1024.
+  const asked = [];
+  const fetch = async (url, init) => {
+    asked.push(JSON.parse(init.body).max_tokens);
+    return asked.length <= 8 ? refusedBy("Unsupported parameter: 'thinking' is not supported by this model.") : responseOf('{"error":"busy"}', 503);
+  };
+  const allowed = new Map();
+  await assert.rejects(createLlm({ ...UNLIMITED, fetch, allowed }).ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.status === 503);
+  assert.deepEqual([asked, allowed.size], [STEPS_DOWN, 0]);
+
+  // An error body served with status 200 that speaks of nothing of the size (a rate limit, a server not ready): given on as it is, and the ladder is not walked for it.
+  for (const body of ['{"error":{"message":"rate limit exceeded, try later","type":"rate_limit_error"}}', '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}']) {
+    const walks = [];
+    let served = 0;
+    const busy = async (url, init) => {
+      walks.push(JSON.parse(init.body).max_tokens);
+      served++;
+      return served === 1 ? responseOf(body) : SAID();
+    };
+    await assert.rejects(createLlm({ ...UNLIMITED, fetch: busy, allowed }).ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'shape' && err.status === 200, body);
+    assert.deepEqual([walks, allowed.size], [[131072], 0], body);
+  }
+
+  // A status of 200 whose body can be used for nothing says that the size was taken: the step is kept, and asked for again.
+  const taken = [];
+  const odd = createLlm({ ...UNLIMITED, allowed, fetch: async (url, init) => {
+    const size = JSON.parse(init.body).max_tokens;
+    taken.push(size);
+    if (taken.length === 1) return refusedBy('max_tokens is too large for this model');
+    if (taken.length === 2) return responseOf('{"nothing":"to read"}');
+    return SAID();
+  } });
+  await assert.rejects(odd.ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'shape');
+  await odd.ask({ system: 'S', user: 'U' });
+  assert.deepEqual([taken, [...allowed.values()]], [[131072, 98304, 98304], [98304]], 'the step the provider took is kept, and asked for again without a question');
+});
+
+test('a refusal that is not about the size walks the ladder once and leaves nothing behind: the next call asks for the most again', async () => {
+  const allowed = new Map();
+  let broken = true;
+  const asked = [];
+  const fetch = async (url, init) => {
+    asked.push(JSON.parse(init.body).max_tokens);
+    return broken ? refusedBy("Unsupported parameter: 'thinking' is not supported by this model.") : SAID();
+  };
+  const llm = createLlm({ ...UNLIMITED, fetch, allowed });
+  await assert.rejects(llm.ask({ system: 'S', user: 'U' }), (err) => err instanceof LlmError && err.kind === 'http' && err.status === 400);
+  assert.deepEqual([asked, allowed.size], [STEPS_DOWN, 0]);
+  broken = false;
+  await llm.ask({ system: 'S', user: 'U' });
+  assert.equal(asked.at(-1), 131072);
 });

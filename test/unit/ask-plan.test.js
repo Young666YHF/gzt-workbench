@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { FIXED_NOW } from '../fixtures/ask-corpus.mjs';
-import { PLAN_MAX_TOKENS, SPANS, UnreadablePlan, fallbackPlan, offeredDays, parsePlan, planInput, spanRange, within } from '../../src/ask/plan.js';
+import { SPANS, UnreadablePlan, fallbackPlan, offeredDays, parsePlan, planInput, spanRange, within } from '../../src/ask/plan.js';
 
 /**
  * The planning of a lookup of the asking page (2026-12-22): what the model is asked for, how what it answers is read
@@ -19,7 +19,6 @@ const read = (text) => parsePlan(text, { today: TODAY });
 
 test('the plan is read as it was asked for', () => {
   assert.deepEqual(read('{"searches":[{"words":"林远 整改","since":"2026-12-14","until":"2026-12-18"}]}'), { searches: [{ words: ['林远', '整改'], since: '2026-12-14', until: '2026-12-18' }] });
-  assert.equal(PLAN_MAX_TOKENS, 1024);
   assert.deepEqual([...SPANS], ['all', 'today', 'yesterday', 'week', 'lastWeek', 'month']);
 });
 

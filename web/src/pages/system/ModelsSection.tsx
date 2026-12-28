@@ -377,7 +377,8 @@ function ModelForm({
     baseUrl: model?.baseUrl ?? '',
     model: model?.model ?? '',
     wait: model === undefined ? '60' : String(model.timeoutMs / 1000),
-    size: model === undefined ? '2048' : String(model.maxTokens),
+    // Left empty where the model's answer is not to be limited by the workbench: that is what a model added here starts with.
+    size: String(model?.maxTokens ?? ''),
     key: '',
   }));
   const [wrong, setWrong] = useState<string | null>(null);
@@ -387,9 +388,10 @@ function ModelForm({
 
   const submit = async () => {
     const wait = Number(value.wait);
-    const size = Number(value.size);
-    if (value.baseUrl.trim() === '' || value.model.trim() === '' || !Number.isInteger(wait) || wait < 1 || !Number.isInteger(size) || size < 1024) {
-      setWrong('地址、模型名、超时（秒，至少 1）和输出上限（token，至少 1024）都要填对。');
+    const typed = value.size.trim();
+    const size = typed === '' ? null : Number(typed);
+    if (value.baseUrl.trim() === '' || value.model.trim() === '' || !Number.isInteger(wait) || wait < 1 || (size !== null && (!Number.isInteger(size) || size < 1024))) {
+      setWrong('地址、模型名、超时（秒，至少 1）和输出上限（token，至少 1024；留空就是不限制）都要填对。');
       return;
     }
     setWrong(null);
@@ -439,9 +441,9 @@ function ModelForm({
         </div>
         <div>
           <label htmlFor="model-size" className={FIELD_LABEL}>
-            最多答多少 token
+            最多答多少 token（留空不限制）
           </label>
-          <input id="model-size" type="number" autoComplete="off" min={1024} step={1} value={value.size} onChange={put('size')} className={FIELD} />
+          <input id="model-size" type="number" autoComplete="off" min={1024} step={1} placeholder="不限" value={value.size} onChange={put('size')} className={FIELD} />
         </div>
       </div>
       <label htmlFor="model-key" className={FIELD_LABEL}>

@@ -37,6 +37,61 @@ function env(options) {
   return { dir, configPath, tools, run: (extra) => provision.provision(configPath, { run: tools.run, ...extra }) };
 }
 
+test('a port given on the command line is written into the config, in the place of what stood there', async (t) => {
+  // Where another program on the machine holds the default port, the installer names one that is free.
+  const first = env();
+  const changed = first.run({ clientExe: 'C:\\fixture\\client.exe', port: 18222 });
+  assert.equal(changed.output, 'provisioned');
+  assert.equal(changed.config.port, 18222);
+  assert.deepEqual(JSON.parse(fs.readFileSync(first.configPath, 'utf8')).clientExe, 'C:\\fixture\\client.exe', 'the rest of what was asked was written too');
+  // Without --port the port is left as it is, and the file byte for byte.
+  const before = fs.readFileSync(first.configPath);
+  assert.equal(first.run({ clientExe: 'C:\\fixture\\client.exe' }).config.port, 18222);
+  assert.equal(fs.readFileSync(first.configPath).equals(before), true);
+
+  await t.test('taken again by another program: the port is changed once more, and nothing else in the file', () => {
+    const e = env();
+    e.run({ clientExe: 'C:\\fixture\\client.exe', port: 18222 });
+    const was = JSON.parse(fs.readFileSync(e.configPath, 'utf8'));
+    const again = e.run({ port: 18223 });
+    assert.equal(again.output, 'provisioned');
+    const now = JSON.parse(fs.readFileSync(e.configPath, 'utf8'));
+    assert.deepEqual(Object.keys(now), Object.keys(was));
+    for (const key of Object.keys(was)) assert.deepEqual(now[key], key === 'port' ? 18223 : was[key], key);
+  });
+
+  await t.test('the ends of the range are ports; what is not a port is refused, and the config is left as it was', () => {
+    for (const good of [1, 65535, ' 18000 ']) {
+      const e = env();
+      assert.equal(e.run({ port: good }).config.port, Number(String(good).trim()));
+    }
+    const e = env();
+    e.run({ port: 18222 });
+    const before = fs.readFileSync(e.configPath);
+    for (const bad of [0, 65536, -1, 1.5, '', 'abc', '80 eight', '999999999']) {
+      assert.throws(() => e.run({ port: bad }), /port/, JSON.stringify(bad) + ' was taken for a port');
+    }
+    assert.equal(fs.readFileSync(e.configPath).equals(before), true);
+    assert.equal(e.tools.acl().length, 1, 'icacls ran again after a port that cannot be used');
+  });
+});
+
+test('the command line takes --port, and says of one it cannot use before anything is read or written', () => {
+  const script = path.resolve(import.meta.dirname, '..', 'collector', 'provision.js');
+  const dir = tmpDir('provision-port');
+  const config = path.join(dir, 'config.json');
+  const direct = spawnSync(process.execPath, [script, '--config', config, '--port', '70000'], { encoding: 'utf8' });
+  assert.notEqual(direct.status, 0);
+  assert.match(direct.stderr, /--port <number>/);
+  assert.match(direct.stderr, /the port must be a whole number from 1 to 65535/);
+  assert.equal(direct.stdout.trim(), '');
+  assert.equal(fs.existsSync(config), false, 'a config was written although the port could not be used');
+  const missing = spawnSync(process.execPath, [script, '--config', config, '--port'], { encoding: 'utf8' });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /usage: node provision\.js --config <path> \[--client-exe <path>\] \[--port <number>\]/);
+  assert.equal(fs.existsSync(config), false);
+});
+
 test('a missing config is created with everything the collector needs', () => {
   const e = env();
   const out = e.run();

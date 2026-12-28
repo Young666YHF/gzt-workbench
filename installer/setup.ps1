@@ -13,13 +13,17 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File installer\setup.ps1 -Step check
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File installer\setup.ps1 -Step mail -Server imap.example.invalid
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File installer\setup.ps1 -Step qmx -ClientExe "D:\Apps\chat\chat.exe"
 #>
 param(
     [string]$Step = '',
     [switch]$Done,
     [string]$Server = '',
     [string]$Port = '',
-    [string]$TaskSuffix = ''
+    [string]$TaskSuffix = '',
+    [string]$ClientExe = '',
+    [switch]$WithQmx
 )
 
 # Before anything else: no progress bar (it slows a download of Windows PowerShell many times over, and it would be
@@ -35,7 +39,7 @@ $answer = $null
 $exitCode = 1
 
 try {
-    foreach ($lib in @('common', 'manifest', 'download', 'runtime', 'install', 'windows', 'running', 'wecom', 'doctor', 'update')) {
+    foreach ($lib in @('common', 'manifest', 'download', 'runtime', 'install', 'windows', 'running', 'wecom', 'qmx', 'doctor', 'update')) {
         . (Join-Path $PSScriptRoot ('lib\' + $lib + '.ps1'))
     }
     Initialize-Installer

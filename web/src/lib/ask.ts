@@ -87,7 +87,7 @@ export type AskTurn = {
 
 export type AskThread = { id: number; kind: AskMode; title: string; createdAt: number; updatedAt: number };
 export type ThreadAnswer = { thread: AskThread; turns: AskTurn[] };
-export type AskSettings = { dailyAsks: number; dailyTokens: number; format: string };
+export type AskSettings = { format: string };
 export type AskOverview = {
   settings: AskSettings;
   today: { asks: number; tokens: number };
@@ -102,12 +102,10 @@ export const MOST_QUESTION_CHARACTERS = 500;
 export const MOST_NOTE_CHARACTERS = 200;
 export const MOST_DAYS = 62;
 
-/** The settings of the page as the workbench keeps them (the same values as `src/ask/store.js`): what may be asked and spent in a day, and the format of a summary. */
-export const DEFAULT_SETTINGS: AskSettings = { dailyAsks: 50, dailyTokens: 500_000, format: '四段：完成、在做、下周计划、需要协调。每段两到四条，一条一句话，写明对象和时间。用第一人称，不超过 400 字。' };
-/** What a setting may be: turns a day; tokens a day in ten-thousands; the length of a format. */
-export const ASK_RANGES = { dailyAsks: [1, 200], dailyTokens: [5, 200], format: 500 } as const;
-/** The token figure of the settings is typed in ten-thousands. */
-export const TEN_THOUSAND = 10_000;
+/** The settings of the page as the workbench keeps them (the same value as `src/ask/store.js`): the format of a summary. The allowance of a day is gone (2026-12-28). */
+export const DEFAULT_SETTINGS: AskSettings = { format: '四段：完成、在做、下周计划、需要协调。每段两到四条，一条一句话，写明对象和时间。用第一人称，不超过 400 字。' };
+/** What a setting may be: the length of a format. */
+export const ASK_RANGES = { format: 500 } as const;
 
 export const SPANS: { value: AskSpan; label: string }[] = [
   { value: 'all', label: '不限' },
@@ -290,27 +288,25 @@ export function toldFor(burst: Told[], open: number | null): 'gone' | 'again' | 
   return burst.some((one) => one.what === 'turn' && one.thread === open) ? 'again' : null;
 }
 
-export type FailureWords = { text: string; again: boolean; link: 'system' | 'settings' | null };
+export type FailureWords = { text: string; again: boolean; link: 'system' | null };
 
 const FAILURES: Record<string, FailureWords> = {
   restarted: { text: '工作台重启了，这一轮没有答完。', again: true, link: null },
-  failed: { text: '几个模型都没答上，这一轮不占次数。', again: true, link: null },
+  failed: { text: '几个模型都没答上。', again: true, link: null },
   unreadable: { text: '模型答的东西读不出来。', again: true, link: null },
-  'too long': { text: '回答超出了模型的输出上限。把格式里的字数改小，或者把问题问得窄一点。', again: false, link: null },
+  'too long': { text: '回答超出了模型的输出上限。这个模型设了上限的，可以调大或者留空；或者把问题问得窄一点。', again: false, link: null },
   'no model': { text: '清单里没有管问答的模型。', again: false, link: 'system' },
-  // Count or tokens alike: the page cannot tell them apart, and both are raised in the same place (2026-12-23, found in review: a turn stopped by the count said the token was gone).
-  'ask limit': { text: '今天的问答额度用完了（轮数或 token）。明天再来，或者在问答设置里调高。', again: false, link: 'settings' },
 };
 
 /** What a 400 of the asking page says: what may be wrong with what was sent. A key that is in it is never said again. */
 export const INVALID_WORDS = '问的话或选的范围不合要求：问的最多 500 字、补充最多 200 字，自定义的日子要是真实的日子；问的话和格式里不能有 key 或密码。';
 
-export type Refused = { words: string; link: 'system' | 'settings' | null };
+export type Refused = { words: string; link: 'system' | null };
 
 /** What the page says of a refusal: its own words where it has them (the workbench's cause otherwise), and the page that can change what refused. */
 export function refusalOf(error: unknown, title: string): Refused {
   const code = error instanceof Error && 'code' in error ? String(error.code) : '';
-  return { words: code === 'invalid request' ? INVALID_WORDS : refusalWords(error) ?? title, link: code === 'ask no model' ? 'system' : code === 'ask limit' ? 'settings' : null };
+  return { words: code === 'invalid request' ? INVALID_WORDS : refusalWords(error) ?? title, link: code === 'ask no model' ? 'system' : null };
 }
 
 /** Why a turn failed, in one sentence; whether it may be asked again; and the page that can change what failed. */
@@ -350,10 +346,9 @@ const tenThousands = (count: number): string => {
   return `${Number.isInteger(tenth) ? tenth.toFixed(0) : tenth.toFixed(1)}\u00a0万`;
 };
 
-/** The usage of the day in one line, against the allowance. */
-export function usageWords(today: { asks: number; tokens: number }, settings: AskSettings): string {
-  const tokens = settings.dailyTokens >= 10_000 ? `${tenThousands(settings.dailyTokens)}` : String(settings.dailyTokens);
-  return `今天问了 ${today.asks} 轮（上限 ${settings.dailyAsks}），用了 ${today.tokens >= 10_000 ? tenThousands(today.tokens) : today.tokens} token（上限 ${tokens}）`;
+/** The usage of the day in one line: told, and set against nothing (2026-12-28). */
+export function usageWords(today: { asks: number; tokens: number }): string {
+  return `今天问了 ${today.asks} 轮，用了 ${today.tokens >= 10_000 ? tenThousands(today.tokens) : today.tokens} token`;
 }
 
 /**

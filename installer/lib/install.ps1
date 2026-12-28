@@ -3,7 +3,8 @@
 # ASCII only: Windows PowerShell 5.1 misreads BOM-less files with non-ASCII text.
 
 # The steps, by name. The first eleven are the order of a first install; after each one is done, `next` names the
-# one that comes after it. The others are run when they are wanted.
+# one that comes after it. The others are run when they are wanted: qmx connects the chat client's channel where the
+# person wants it, between wecom and autostart, and answers autostart as what comes next.
 $script:steps = @('check', 'runtime', 'deps', 'build', 'acl', 'configure', 'signin', 'start', 'mail', 'wecom', 'autostart', 'doctor', 'stop', 'update', 'uninstall', 'qmx')
 
 # What the zip holds, outside the installer's own folder, and the pre-check wants to see before anything is done.
@@ -28,9 +29,11 @@ function Invoke-Installer {
     if ($script:steps -notcontains $name) { return (Fail (Msg 'usage.unknown.step' (Get-AskedStep) (Msg 'usage.steps'))) }
 
     # What only one step takes is refused with every other.
-    # -Done is for the steps that wait for a person: signin, mail, and wecom.
-    if ($Done -and $name -ne 'signin' -and $name -ne 'mail' -and $name -ne 'wecom') { return (Fail (Msg 'usage.done' (Get-AskedStep) (Msg 'usage.steps'))) }
+    # -Done is for the steps that wait for a person: signin, mail, wecom and qmx.
+    if ($Done -and $name -ne 'signin' -and $name -ne 'mail' -and $name -ne 'wecom' -and $name -ne 'qmx') { return (Fail (Msg 'usage.done' (Get-AskedStep) (Msg 'usage.steps'))) }
     if ($Server -ne '' -and $name -ne 'mail') { return (Fail (Msg 'usage.server' (Msg 'usage.steps'))) }
+    if ($ClientExe -ne '' -and $name -ne 'qmx') { return (Fail (Msg 'usage.clientexe' (Msg 'usage.steps'))) }
+    if ($WithQmx -and $name -ne 'stop' -and $name -ne 'start') { return (Fail (Msg 'usage.withqmx' (Msg 'usage.steps'))) }
     $portNumber = 0
     if ($Port -ne '') {
         if ($name -ne 'configure') { return (Fail (Msg 'usage.port' (Msg 'usage.steps'))) }
@@ -50,6 +53,10 @@ function Invoke-Installer {
         if ($given -eq '') { $given = '(none)' }
         return (Fail (Msg 'suffix.other' $state.TaskSuffix $given))
     }
+    # -WithQmx is for a root where the chat client's channel has something to stop or to start again: its tasks, or its
+    # collector. Not the setting: a first run that waits for the person to log in leaves the tasks and the collector
+    # there, and the channel off (found in review on 2026-12-28).
+    if ($WithQmx -and -not (Test-QmxThere)) { return (Fail (Msg 'usage.withqmx.off')) }
 
     # What stands is written down after a step that got somewhere (ok, or waiting for the person); the pre-check and
     # the health report read and write nothing, and a step that failed left nothing to go on with.
@@ -70,7 +77,7 @@ function Invoke-Installer {
         'uninstall' { $answer = Invoke-StepUninstall }
         'doctor' { $answer = Invoke-StepDoctor }
         'update' { $answer = Invoke-StepUpdate }
-        'qmx' { $answer = Fail (Msg 'qmx.not.open') }
+        'qmx' { $answer = Invoke-StepQmx }
     }
     if ($null -eq $answer) { $answer = Fail (Msg 'usage.unknown.step' (Get-AskedStep) (Msg 'usage.steps')) }
     if ($name -ne 'check' -and $name -ne 'doctor' -and $answer.Status -ne 'fail') { $null = Record-Step $name $answer.Status }

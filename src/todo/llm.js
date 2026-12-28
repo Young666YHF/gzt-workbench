@@ -41,59 +41,214 @@ const PRIORITIES = ['高', '中', '低'];
 const OPENAI_FULL_BASIS_INSTRUCTION = '`basis` 必须逐字保留包含行动、对象和必要上下文的完整原句，不能只截取时间短语或截掉被审阅/处理的对象。';
 
 /**
+ * The output of a model whose limit is not set (2026-12-28): the workbench asks for the most, and takes what the
+ * provider allows. `MOST_OUTPUT_TOKENS` is the most any model is known to be allowed to answer; below it the steps down
+ * to `LEAST_OUTPUT_TOKENS`, which is the least a limit may be set to on the page (MODEL_RANGES, the spec's 2.6).
+ * A provider that refuses what was asked for is read (`allowedNow`). Where its words name a number for the output, that
+ * is the provider's own: it is asked for next and kept, and no guess writes over it. Where its words are of the output
+ * and name nothing, the next step below is tried by guess, and kept once the provider takes it, but only where nothing
+ * was kept when the call began. Where its words are of the context, the limit is of the request as a whole: the room the
+ * prompt leaves is asked for where the words name it (the next step down where they do not), and that holds for that
+ * request alone. What is kept is kept by provider, style and model for as long as the workbench runs (`allowed`), and a
+ * failure of another kind, or a refusal that was about something else than the size, keeps nothing.
+ */
+export const MOST_OUTPUT_TOKENS = 131072;
+const LEAST_OUTPUT_TOKENS = 1024;
+const OUTPUT_STEPS = [MOST_OUTPUT_TOKENS, 98304, 65536, 32768, 16384, 8192, 4096, 2048, LEAST_OUTPUT_TOKENS];
+const allowed = new Map();
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const numberOf = (text) => {
+  const plain = String(text).replace(/[^0-9]/gu, '');
+  return plain === '' ? NaN : Number(plain);
+};
+/** Below `size`, the next step; nothing where the least was asked for already. */
+const stepBelow = (size) => OUTPUT_STEPS.find((one) => one < size) ?? null;
+/** A number as a provider writes it in a sentence: digits, with the marks providers put between their groups. */
+const WRITTEN = '[0-9](?:[0-9_,]*[0-9])?';
+/**
+ * A number that can be a limit on an output: three digits at the least. A shorter one in a refusal is part of something
+ * else (the name of a model, a count of something, a date), never the most a model may answer.
+ */
+const SIZED = '[0-9]{3}[0-9_,]*[0-9]?';
+/** A provider's word for the most it allows. `max` alone is a word of its own: not the `max` of `max_tokens`. */
+const MOST = '(?:maximum|max(?![_a-z])|most\\b|up to|no more than|at most|less than or equal to|<=|≤|不超过|不能超过|至多|最多|最大|上限)';
+/** What a refusal that is about the output speaks of: the size asked for, or the output itself. */
+const OF_OUTPUT = /max_?tokens|max[-_ ]?(?:completion|output)[-_ ]?tokens|output[-_ ]?tokens|输出|completion[-_ ]?tokens/iu;
+/** What a refusal that is about the context speaks of: the limit is of the request as a whole, and the prompt has its share of it. */
+const OF_CONTEXT = /context|上下文|prompt is too long|input length/iu;
+/** What is left out of the room a context leaves, for a provider that counts the prompt a little differently. */
+const ROOM_FOR_ROUNDING = 32;
+
+/**
+ * What the prompt leaves of the context, in tokens, from the words of a refusal that speaks of the context where they
+ * name both: "maximum context length is 32768 tokens. However, you requested 36384 tokens (20000 in the messages, ...)"
+ * (the context and what is in the messages), "100000 + 131072 > 200000" and "40000 tokens > 32768 maximum" (what was
+ * sent, and the limit). Nothing where they name one of them only, or none. The words are looked at here and now.
+ */
+function roomForTheOutput(said) {
+  const pair = (pattern) => {
+    const found = new RegExp(pattern, 'iu').exec(said);
+    return found === null ? null : [numberOf(found[1]), numberOf(found[2])];
+  };
+  const byName = pair(`context length[^\\n\\d]{0,20}?(${WRITTEN})[^\\n]*?(${WRITTEN})\\s+in the messages`);
+  const summed = pair(`(${WRITTEN})\\s*\\+\\s*${WRITTEN}\\s*>\\s*(${WRITTEN})`);
+  const alone = pair(`(${WRITTEN})\\s*tokens?\\s*>\\s*(${WRITTEN})`);
+  const found = byName ?? summed ?? alone;
+  if (found === null) return null;
+  const [first, second] = found;
+  const context = byName === null ? second : first;
+  const prompt = byName === null ? first : second;
+  if (!(Number.isSafeInteger(context) && Number.isSafeInteger(prompt))) return null;
+  return context - prompt - ROOM_FOR_ROUNDING;
+}
+
+/**
+ * What to ask for next, from the words with which a provider refused: `size`, less than what was asked for (nothing
+ * where the least was asked for already, or where nothing of the output fits: the caller then gives the refusal on as
+ * it is), and three sayings of what the number is. Providers say the most each in its own way, so it is looked for
+ * where it is said most plainly, and only then more loosely:
+ *   - "max_tokens: 131072 > 64000, which is the maximum allowed": the number after the sign (the one before is what was asked for);
+ *   - "the valid range of max_tokens is [1, 8192]", "Expected an integer between 1 and 16384": the top of the range, never its floor;
+ *   - "Expected a value <= 16384", "at most 8192", "最大输出 98304", and the like: the number after the word for the most;
+ *   - "8192 is the maximum": the number before it.
+ *   - `named`: the number is the provider's own. It is so only where the words speak of the output and not of the
+ *     context, and where it can be a limit on an output: a number read out of a refusal about something else (a date,
+ *     the name of a model) is not taken.
+ *   - `aboutSize`: the words speak of the output or of the context.
+ *   - `forRequest`: the step holds for this request alone and is never kept. So it is where the words are of the
+ *     context (the room the prompt leaves is asked for where they name it; the next step down where they do not), and
+ *     where they are of neither the output nor the context: a refusal about something else, for which the next step
+ *     down is the guess, which costs one more refusal and nothing else.
+ */
+function allowedNow(refusal, size) {
+  const said = String(refusal);
+  const read = (pattern) => {
+    const found = new RegExp(pattern, 'iu').exec(said);
+    return found === null ? NaN : numberOf(found[1]);
+  };
+  let found = read(`max_?(?:completion|output)?_?tokens?[^\\n\\d]{0,60}?${WRITTEN}\\s*(?:>|greater than|exceeds?|超过|大于)\\s*(${WRITTEN})`);
+  if (!(found < size)) found = read(`(?:between|range|from|\\[)[^\\n\\d]{0,24}?${WRITTEN}\\s*(?:and|or|to|到|~|-|–|,|，)\\s*(${SIZED})`);
+  if (!(found < size)) found = read(`${MOST}[^\\n\\d]{0,40}?(${SIZED})`);
+  if (!(found < size)) found = read(`(${SIZED})[^\\n\\d]{0,40}?${MOST}`);
+  const ofTheContext = OF_CONTEXT.test(said);
+  if (!ofTheContext && Number.isSafeInteger(found) && found >= 1 && found < size && OF_OUTPUT.test(said)) return { size: found, named: true, aboutSize: true, forRequest: false };
+  if (ofTheContext) {
+    const room = roomForTheOutput(said);
+    if (room !== null) return room >= 1 && room < size ? { size: room, named: false, aboutSize: true, forRequest: true } : { size: null, named: false, aboutSize: true, forRequest: true };
+  }
+  // The guess is about the output, and may be kept, only where the words are of the output and not of the context.
+  const aboutSize = ofTheContext || OF_OUTPUT.test(said);
+  return { size: stepBelow(size), named: false, aboutSize, forRequest: !aboutSize || ofTheContext };
+}
+
+/**
  * `plain` sends the system part as it is given: for a call that is not the finding of to-dos (a model tested from the
  * page, a question asked of the page of asking), whose answer has no `basis` to keep whole.
+ * `maxTokens` is the model's own limit on its output; where none is set the output is not limited by the workbench.
  */
-export function createLlm({ baseUrl, apiKey, model, apiStyle = 'anthropic', timeoutMs = 60000, maxTokens = 2048, plain = false, fetch = globalThis.fetch }) {
+export function createLlm({ baseUrl, apiKey, model, apiStyle = 'anthropic', timeoutMs = 60000, maxTokens = null, plain = false, fetch = globalThis.fetch, allowed: memory = allowed }) {
   const openAi = apiStyle === 'openai';
   const address = `${String(baseUrl).replace(/\/+$/u, '')}${openAi ? '/v1/chat/completions' : '/v1/messages'}`;
+  const place = `${apiStyle}\n${new URL(address).host}\n${model}`;
+  const own = Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : null;
   return {
     /**
      * Asks once. What is given for this one call (`timeoutMs`, `maxTokens`) is a ceiling on the model's own wait and
      * size, never a raising of them; `temperature` goes with the request when given; `signal` lets the caller give the
      * call up (2026-12-22: the asking page stops its calls when the workbench stops).
+     * Where nothing limits the output, the request may be made more than once: with less asked for each time the
+     * provider refuses it, out of the one wait.
      */
     async ask({ system, user, timeoutMs: waitMost, maxTokens: sizeMost, temperature, signal: given }) {
       const started = Date.now();
       let answer;
-      const wait = Math.min(timeoutMs, waitMost ?? timeoutMs);
-      const size = Math.min(maxTokens, sizeMost ?? maxTokens);
+      let raw;
       // One clock for the whole call: a body that has not all arrived when it runs out is a call that timed out.
-      const timer = AbortSignal.timeout(wait);
-      const signal = given === undefined ? timer : AbortSignal.any([timer, given]);
-      // Given up by the caller is neither a timeout nor a model that cannot be reached: the workbench is stopping.
-      const givenUp = () => given?.aborted === true;
-      const headers = openAi
-        ? { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }
-        : { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
-      const either = temperature === undefined ? {} : { temperature };
-      const payload = openAi
-        ? { model, max_tokens: size, stream: false, ...either, messages: [{ role: 'system', content: plain ? system : `${system}\n${OPENAI_FULL_BASIS_INSTRUCTION}` }, { role: 'user', content: user }] }
-        : { model, max_tokens: size, thinking: { type: 'disabled' }, ...either, system, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] };
-      try {
-        // Not followed to another address (2026-12-21): the key and the question go where the list says, and nowhere else.
-        answer = await fetch(address, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal,
-          redirect: 'error',
+      const wait = Math.min(timeoutMs, waitMost ?? timeoutMs);
+      const deadline = started + wait;
+      const most = own === null ? sizeMost : Math.min(own, sizeMost ?? own);
+      const limited = Number.isSafeInteger(most) && most > 0;
+      // What was taken or named for this model before, or nothing: the ladder starts there.
+      const known = limited ? null : (memory.get(place) ?? null);
+      let size = limited ? most : (known ?? MOST_OUTPUT_TOKENS);
+      // Whether what this call takes by guess may be kept: so it is where nothing was kept when the call began, and no
+      // step of it was taken for the request alone. `namedHere`: the provider named a number in this call.
+      let keepable = known === null;
+      let namedHere = false;
+      for (;;) {
+        // The clock is read once, for the check and for the timer: the delay handed over is never below nought.
+        const left = deadline - Date.now();
+        if (left <= 0) throw new LlmError('timeout', 'the model could not be reached (timed out)');
+        const timer = AbortSignal.timeout(left);
+        const signal = given === undefined ? timer : AbortSignal.any([timer, given]);
+        // Given up by the caller is neither a timeout nor a model that cannot be reached: the workbench is stopping.
+        const givenUp = () => given?.aborted === true;
+        const headers = openAi
+          ? { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }
+          : { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
+        const either = temperature === undefined ? {} : { temperature };
+        const payload = openAi
+          ? { model, max_tokens: size, stream: false, ...either, messages: [{ role: 'system', content: plain ? system : `${system}\n${OPENAI_FULL_BASIS_INSTRUCTION}` }, { role: 'user', content: user }] }
+          : { model, max_tokens: size, thinking: { type: 'disabled' }, ...either, system, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] };
+        try {
+          // Not followed to another address (2026-12-21): the key and the question go where the list says, and nowhere else.
+          answer = await fetch(address, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            signal,
+            redirect: 'error',
+          });
+        } catch (err) {
+          if (givenUp()) throw new LlmError('aborted', 'the model could not be reached (given up)');
+          const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+          // A redirect refused is Node's own doing, and it says so in the cause and nowhere else (measured on Node 22.23.4: "unexpected redirect").
+          const redirected = !timeout && /redirect/iu.test(String(err?.cause?.message ?? ''));
+          throw new LlmError(redirected ? 'redirect' : timeout ? 'timeout' : 'network', `the model could not be reached (${redirected ? 'redirected elsewhere' : timeout ? 'timed out' : String(err?.name ?? 'error')})`);
+        }
+        // The wait for the body is part of the call: cut by our own timer it is a timeout, broken for any other reason
+        // a lost connection. Neither is an answer that was not JSON.
+        raw = await answer.text().catch((err) => {
+          if (givenUp()) throw new LlmError('aborted', 'the model could not be reached (given up)');
+          const cut = signal.aborted ? 'timed out' : String(err?.name ?? 'error');
+          throw new LlmError(signal.aborted ? 'timeout' : 'network', `the model could not be reached (${cut})`);
         });
-      } catch (err) {
-        if (givenUp()) throw new LlmError('aborted', 'the model could not be reached (given up)');
-        const timeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
-        // A redirect refused is Node's own doing, and it says so in the cause and nowhere else (measured on Node 22.23.4: "unexpected redirect").
-        const redirected = !timeout && /redirect/iu.test(String(err?.cause?.message ?? ''));
-        throw new LlmError(redirected ? 'redirect' : timeout ? 'timeout' : 'network', `the model could not be reached (${redirected ? 'redirected elsewhere' : timeout ? 'timed out' : String(err?.name ?? 'error')})`);
+        if (limited) break;
+        // Nothing limits the output. A refusal that is about the request itself (400, 422), or an answer of the kind
+        // some providers give with status 200 and an error for a body, may be about what was asked for: less is asked for.
+        let refusal = null;
+        if (!answer.ok) {
+          if (answer.status === 400 || answer.status === 422) refusal = raw;
+        } else {
+          let peek = null;
+          try {
+            peek = JSON.parse(raw);
+          } catch {
+            peek = null;
+          }
+          if (isObject(peek) && peek.error !== undefined && peek.content === undefined && peek.choices === undefined) refusal = raw;
+        }
+        if (refusal === null) {
+          // What the provider takes by guess is kept once, where nothing was kept when the call began, no step of this call
+          // was for the request alone, and nothing is kept now that another call in flight was told meanwhile. A failure
+          // of another kind (a rate limit, a server not ready) says nothing of the size, and keeps nothing.
+          if (answer.ok && keepable && (!memory.has(place) || namedHere)) memory.set(place, size);
+          break;
+        }
+        const lower = allowedNow(refusal, size);
+        // An error body served with status 200 that speaks neither of the output nor of the context (a rate limit, a
+        // server not ready) is a failure of another kind: it is given on as it is, and the ladder is not walked for it
+        // (found in review on 2026-12-28: a step taken after such a body was kept for the rest of the run).
+        if (lower.size === null || (answer.ok && !lower.aboutSize)) break;
+        // The provider's own number is kept from now on, below a kept number too: the provider has lowered what it allows.
+        if (lower.named) {
+          memory.set(place, lower.size);
+          namedHere = true;
+        }
+        if (lower.forRequest) keepable = false;
+        size = lower.size;
       }
       const tookMs = Date.now() - started;
-      // The wait for the body is part of the call: cut by our own timer it is a timeout, broken for any other reason
-      // a lost connection. Neither is an answer that was not JSON.
-      const raw = await answer.text().catch((err) => {
-        if (givenUp()) throw new LlmError('aborted', 'the model could not be reached (given up)');
-        const cut = signal.aborted ? 'timed out' : String(err?.name ?? 'error');
-        throw new LlmError(signal.aborted ? 'timeout' : 'network', `the model could not be reached (${cut})`);
-      });
       if (!answer.ok) throw new LlmError('http', `the model refused the call with status ${answer.status}`, answer.status);
       let shaped;
       try {

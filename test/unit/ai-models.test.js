@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createModelStore, ModelRefusal } from '../../src/ai/models.js';
 import { checkSecrets } from '../../src/server/config.js';
+import { MOST_OUTPUT_TOKENS } from '../../src/todo/llm.js';
 import { fixture, migrated, putAside } from '../helpers.js';
 
 /**
@@ -493,4 +494,27 @@ test('whether a text holds a key the workbench holds: each key and the mail pass
   for (const text of [undefined, null, '', '一句话', 5, GLM_KEY.slice(1), GLM_KEY.slice(0, -1), 'made-up-glm', GLM_KEY.toUpperCase(), 'a-made', 'glm-key', '帮我看看这个对不对']) {
     assert.equal(store.containsKey(text), false, String(text));
   }
+});
+
+test('a model whose size is not set is limited to nothing (2026-12-28): said by the file, by an addition, or by a change on the page', async () => {
+  const s = setup('no-size');
+  // The file: nothing is said of the size of the one model nor of the one asked first.
+  const fromFile = s.made({ config: { ai: { ...s.config.ai, maxTokens: undefined, askedFirst: [{ baseUrl: 'https://first.example', model: 'q-made-up', apiStyle: 'openai', timeoutMs: 30000 }] } } });
+  assert.deepEqual(fromFile.list().models.map((one) => one.maxTokens), [null, null]);
+  // Added on the page without a size, and with null for one: either way the model has none.
+  const { maxTokens, ...bare } = NEW;
+  void maxTokens;
+  assert.deepEqual([s.store.add(bare).maxTokens, s.store.add({ ...NEW, baseUrl: 'https://third.example', maxTokens: null }).maxTokens], [null, null]);
+  // Taken off a model by a change, and said of in the audit as any change is.
+  const home = s.store.list().models.find((one) => one.baseUrl === HOME.baseUrl);
+  s.store.update(home.id, { maxTokens: null }, { audit: s.audit });
+  assert.deepEqual([s.store.list().models.find((one) => one.id === home.id).maxTokens, s.audits.at(-1)], [null, { action: 'ai.model.changed', id: home.id, detail: 'maxTokens' }]);
+  // What is not a size is refused as before: under a thousand and twenty-four, a nought, or a number in quotes.
+  for (const bad of [1023, 0, '2048']) {
+    assert.deepEqual([said(refusalOf(() => s.store.update(home.id, { maxTokens: bad }))), said(refusalOf(() => s.store.add({ ...bare, baseUrl: 'https://fourth.example', maxTokens: bad })))], [[true, 400, 'invalid request'], [true, 400, 'invalid request']]);
+  }
+  assert.equal(s.store.list().models.find((one) => one.id === home.id).maxTokens, null);
+  // A model that has no size is asked for the most any model is known to allow.
+  await s.store.client(home.id, { plain: true }).ask({ system: 'S', user: 'U' });
+  assert.equal(JSON.parse(s.requests.at(-1).init.body).max_tokens, MOST_OUTPUT_TOKENS);
 });

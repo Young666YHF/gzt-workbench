@@ -12,8 +12,8 @@
  *
  * How long a passed-over model is left alone grows with each failure in a row: ten minutes, then twice as long each
  * time. A model that never answered is asked again sooner (an hour at the most) than one that answered and was of no
- * use (six hours at the most): the first costs nothing but the wait, the second costs tokens out of the day's
- * allowance. One answer clears the count.
+ * use (six hours at the most): the first costs nothing but the wait, the second costs tokens for nothing. One answer
+ * clears the count.
  *
  * What is remembered is kept in memory, by the clock the workbench is given: a fresh process asks every model again.
  */

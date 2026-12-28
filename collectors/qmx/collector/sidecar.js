@@ -7,6 +7,11 @@
  * 4. injects again when the page loads again, and scans again when no page ever answers.
  *
  * When this process ends, the pipe closes and the client exits by itself; the login stays.
+ * The pause marker (collector-state.paused in the archive folder, left by the launcher's -Pause) is
+ * watched for: when it appears the client is closed from here, the way it closes from its own menu
+ * where that works, and otherwise by the pipe being closed. The client is never ended by force.
+ * Once the client has exited, whatever its instance left behind is ended through leftovers.ps1 in the
+ * folder above: on a real machine a crash handler and renderers stayed for days after three instances.
  * The log holds fixed text only: no message text, no names, no page addresses, no credentials.
  */
 import { spawn } from 'node:child_process';
@@ -14,12 +19,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as srv from './server.js';
 import { writeStatus, reasonFor } from './status.js';
-import { restrictToOwner } from './provision.js';
+import { restrictToOwner, systemProgram } from './provision.js';
 
 const AGENT_PATH = path.join(import.meta.dirname, 'agent.js');
+const LEFTOVERS = path.join(import.meta.dirname, '..', 'leftovers.ps1');
 const SENTINEL = '__GZT_QMX_COLLECTOR__';
 const MAIN_PAGE = /index\.html/;        // only the main window; preview and sub-windows are left alone
 const LOG_MAX_BYTES = 2 * 1024 * 1024;
+const LEFTOVER_SECONDS = 60;            // how long the leftover script may take before it is given up on
 const DEFAULT_DELAYS = {
   fast: [0, 3000, 5000, 8000, 12000, 15000, 20000, 25000, 30000],   // back-off before the first handshake gives up
   attempt: 4000,       // how long one pipe message may take
@@ -29,6 +36,9 @@ const DEFAULT_DELAYS = {
   created: 1500,
   changed: 300,
   load: 800,
+  marker: 1000,        // how often the pause marker is looked for
+  close: 3000,         // how long the client is given to answer the request to close
+  exit: 8000,          // how long the client is given to exit after it was asked, and again after the pipe was closed
 };
 
 /** Keeps a log line short and free of long digit runs, which could be account or user identifiers. */
@@ -228,14 +238,52 @@ function createSidecar({ log = () => {}, agentSource = '', delays = {}, bootstra
   return { state, injectAgent, onCdpEvent, attachExistingPages };
 }
 
+/* ---------------- what an instance of the client left behind ---------------- */
+
+/**
+ * Ends what the instance of the client left behind, now that its main process (`pid`) is gone, through
+ * leftovers.ps1: that script ends helpers of the client's own program file that stand below `pid`, and
+ * nothing else. Resolves true where the script ran to its end, false where it could not be started or did
+ * not end in time. `run` is what starts the program (tests give a stand-in).
+ */
+function endLeftovers(script, clientExe, pid, run = spawn) {
+  return new Promise((resolve) => {
+    if (!Number.isInteger(pid) || pid <= 0) return resolve(false);
+    let worker;
+    try {
+      worker = run(systemProgram(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe')), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-MainPid', String(pid), '-ClientExe', String(clientExe)], { windowsHide: true, stdio: 'ignore' });
+    } catch {
+      return resolve(false);
+    }
+    let settled = false;
+    let timer = null;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => { try { worker.kill(); } catch {} done(false); }, LEFTOVER_SECONDS * 1000);
+    if (worker.on) {
+      worker.on('error', () => done(false));
+      worker.on('exit', (code) => done(code === 0));
+    } else {
+      done(false);
+    }
+  });
+}
+
 /* ---------------- main ---------------- */
 async function main(argv = process.argv.slice(2), deps = {}) {
-  const log = deps.log || (() => {});
+  // Until the config has named the archive folder there is no log file: a line from before then goes to the error output.
+  let log = deps.log || ((...parts) => { try { console.error(...parts); } catch {} });
   const exit = deps.exit || ((code) => { process.exit(code); });
   const delays = { ...DEFAULT_DELAYS, ...(deps.delays || {}) };
   const timers = new Set();
   let stopped = false;
+  let clientExited = false;
   let helloTimer = null;
+  let markerTimer = null;
   const sleep = (ms) => new Promise((resolve) => { const timer = setTimeout(() => { timers.delete(timer); resolve(); }, ms); timers.add(timer); });
   const finish = (code) => {
     if (stopped) return code;
@@ -243,9 +291,19 @@ async function main(argv = process.argv.slice(2), deps = {}) {
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     if (helloTimer) { clearInterval(helloTimer); helloTimer = null; }
+    if (markerTimer) { clearInterval(markerTimer); markerTimer = null; }
     try { srv.stopSync(); } catch {}   // the listener closes and the tap is flushed before the process ends
     exit(code);
     return code;
+  };
+  // Told the moment the client exits, so that what waits for it goes on at once.
+  let signalExit = () => {};
+  const exited = new Promise((resolve) => { signalExit = resolve; });
+  /** Whether the client has exited within `ms`. */
+  const exitedWithin = async (ms) => {
+    if (clientExited || stopped) return clientExited;
+    await Promise.race([exited, sleep(ms)]);
+    return clientExited;
   };
 
   let args;
@@ -262,6 +320,10 @@ async function main(argv = process.argv.slice(2), deps = {}) {
     log('fatal: the config could not be read (usage: node sidecar.js --config <path>)');
     return 1;
   }
+  // The collector's log is the file the README names, in the archive folder. The launcher starts the collector with
+  // no log of anyone's, and until this was wired that file was never written: on the first run against a real client
+  // the page would not say who was logged in, and there was nothing to read.
+  if (!deps.log) log = createLog(path.join(config.archiveDir, 'collector.log'));
   const reportError = (key) => { try { writeStatus(config, 'error', reasonFor(key)); } catch {} };
 
   let agentSource;
@@ -276,6 +338,15 @@ async function main(argv = process.argv.slice(2), deps = {}) {
     log('fatal: the client executable is missing');
     reportError('error_client');
     return 1;
+  }
+
+  // The pause marker is looked for from here on. One that is there already means the capture was paused a moment
+  // ago, between the launcher's look and this start (found in review on 2026-12-28): nothing is started, and no note
+  // is written over the launcher's "paused".
+  const pausedFile = path.join(config.archiveDir, 'collector-state.paused');
+  if (fs.existsSync(pausedFile)) {
+    log('the pause marker is already there: nothing is started');
+    return 0;
   }
 
   // 1. the local service. If it cannot listen, nothing else is started.
@@ -314,11 +385,43 @@ async function main(argv = process.argv.slice(2), deps = {}) {
   try { if (child.stderr && child.stderr.setEncoding) child.stderr.setEncoding('utf8'); } catch {}
   if (child.stderr && child.stderr.on) child.stderr.on('data', (d) => { if (/remote|debug|NODE_OPTION/i.test(String(d))) stderrMentions++; });
 
+  /**
+   * Closes the client for a pause. First the way it closes from its own menu (not every client answers that),
+   * then the way it always went when this process ended: the pipe closed, and the client exits by itself.
+   * It is never ended by force: that loses the login.
+   */
+  const closeClient = async () => {
+    const cdp = sidecar.state.cdp;
+    if (cdp) {
+      const answer = await cdp.send('Browser.close', {}, undefined, delays.close);
+      const refused = Boolean(answer && answer.error);
+      // A client that closes on the request takes a moment for it: it is given that time before anything else is done,
+      // so that it shuts down its own way and is not cut short halfway.
+      if (!refused && (await exitedWithin(delays.exit))) { log('the client closed as it was asked to'); return; }
+      // What the client answered is not logged: fixed text only.
+      log('the client did not close as it was asked to' + (refused ? ' (it answered with an error)' : ' (it kept running)'));
+    }
+    if (clientExited || stopped) return;
+    // [the pipe the client reads from, the pipe the client writes to]
+    for (const stream of [child.stdio[4], child.stdio[3]]) { try { stream.destroy(); } catch {} }
+    log('the debugging pipe was closed');
+  };
+
+  let settle = () => {};
   const ended = new Promise((resolve) => {
+    settle = resolve;
     child.on('exit', (code) => {
+      clientExited = true;
+      signalExit();
       log('client exited, code ' + code);
       if (stderrMentions) log('the client wrote ' + stderrMentions + ' line(s) about the debugging switch to stderr');
-      resolve(finish(0));
+      // This process started the instance, and it is the one to see to what the instance left behind.
+      let swept;
+      try { swept = deps.cleanup ? deps.cleanup(child.pid) : endLeftovers(LEFTOVERS, config.clientExe, child.pid); } catch { swept = false; }
+      Promise.resolve(swept).catch(() => false).then((done) => {
+        if (done !== true) log('what the client left behind could not be seen to');
+        resolve(finish(0));
+      });
     });
     child.on('error', (e) => {
       log('fatal: client process error: ' + clean((e && e.code) || (e && e.message)));
@@ -326,6 +429,28 @@ async function main(argv = process.argv.slice(2), deps = {}) {
       resolve(finish(1));
     });
   });
+
+  // The pause marker is looked for from here on. The note that says "paused" is the launcher's to write, once this
+  // process is gone; nothing here writes a status after the marker, so that note is the last one written.
+  let pauseAsked = false;
+  markerTimer = setInterval(() => {
+    // Asked for once. A client that takes longer than one interval to close is not asked again on the next (found in
+    // review on 2026-12-28: a close was written to the pipe, and the pause logged, once a second until the client was gone).
+    if (stopped || clientExited || pauseAsked || !fs.existsSync(pausedFile)) return;
+    pauseAsked = true;
+    log('the pause marker is there: closing the client');
+    try { srv.stopSync(); } catch {}
+    closeClient()
+      .catch(() => false)
+      .then(async () => {
+        if (clientExited || stopped) return;
+        if (!(await exitedWithin(delays.exit))) {
+          log('the client did not exit after the pipe was closed; the collector ends all the same');
+          settle(finish(0));
+        }
+      });
+  }, delays.marker);
+  if (markerTimer.unref) markerTimer.unref();
 
   // 3. and 4. run alongside; they stop by themselves once the client has exited
   (async () => {
@@ -407,4 +532,4 @@ if (isEntryPoint()) {
   main().then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
 }
 
-export { parseArgs, buildInjection, createLog, createSidecar, main, CdpPipe, clean, AGENT_PATH };
+export { parseArgs, buildInjection, createLog, createSidecar, main, endLeftovers, CdpPipe, clean, AGENT_PATH, LEFTOVERS };

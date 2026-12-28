@@ -141,14 +141,13 @@ test('usage of the day is added up from the calls that were made', () => {
   put.run('extract', 'ok', 'glm-5.4', 'a', 3, 100, 50, 10, '', NOW - 2000);
   put.run('extract', 'error', 'glm-5.4', 'b', 2, 0, 0, 0, 'network', NOW - 1000);
   put.run('extract', 'ok', 'glm-5.4', 'c', 1, 10, 5, 1, '', NOW - DAY);
-  const config = { ai: { apiKey: 'k', dailyCallCap: 30, dailyTokenCap: 200000 } };
+  const config = { ai: { apiKey: 'k' } };
   // What the chain says of whether anything can be asked.
   let usable = true;
   const ready = () => usable;
   const usage = todoUsage(db, { config, now: NOW, ready });
   assert.deepEqual([usage.on, usage.hasKey, usage.state], [true, true, 'ok']);
   assert.deepEqual(usage.today, { calls: 2, tokens: 150, items: 5 });
-  assert.deepEqual(usage.caps, { calls: 30, tokens: 200000 });
   assert.equal(usage.lastCallAt, NOW - 1000);
   assert.equal(usage.lastError, 'network');
   // Only the finding's own calls are the day's calls (2026-12-21): a model tested from the page is written to the same table, and is none of these.
@@ -169,8 +168,10 @@ test('usage of the day is added up from the calls that were made', () => {
   db.prepare("INSERT INTO settings (key, value) VALUES ('todo.enabled', 'false')").run();
   assert.equal(todoUsage(db, { config, now: NOW }).state, 'off');
   db.prepare("UPDATE settings SET value = 'true' WHERE key = 'todo.enabled'").run();
+  // Nothing is set against a cap since 2026-12-28: a day of two hundred thousand tokens is still one the model can be asked on, and the count is told.
   put.run('extract', 'ok', 'glm-5.4', 'd', 1, 200000, 0, 1, '', NOW - 500);
-  assert.equal(todoUsage(db, { config, now: NOW }).state, 'over the cap');
+  const busy = todoUsage(db, { config, now: NOW });
+  assert.deepEqual([busy.state, busy.today, busy.lastCallAt, 'caps' in busy], ['ok', { calls: 3, tokens: 200150, items: 6 }, NOW - 500, false]);
 });
 
 test('work given out is told apart: it is in none of the owner’s counts nor in the two lists of the clock, and has counts of its own', () => {

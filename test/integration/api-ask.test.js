@@ -166,7 +166,7 @@ test('the overview: the settings, today’s count, the queue, and the newest que
   assert.equal(res.statusCode, 200);
   assert.equal(res.headers['cache-control'], 'no-store');
   assert.deepEqual(res.json(), {
-    settings: { dailyAsks: 50, dailyTokens: 500_000, format: DEFAULT_FORMAT },
+    settings: { format: DEFAULT_FORMAT },
     today: { asks: 1, tokens: 300 },
     ready: true,
     queue: { busy: false, queued: 0 },
@@ -208,11 +208,11 @@ test('what is sent is held to its shape: an invalid request, and nothing written
     [{ question: 'x', request: LOOKUP }, `${threads}/${summary}/turns`],
     [{ question: '再短一点', request: { kind: 'summary' }, retryOf: 'two' }, `${threads}/${summary}/turns`],
     [{ question: 'x', request: LOOKUP }, `${threads}/999999/turns`, 404],
-    // The settings: nothing at all, out of range, a name that is not one of the three.
+    // The settings: nothing at all, out of range, a name that is not read (the two numbers of the allowance there was before 2026-12-28 are none now).
     [{}, '/api/ask/settings'],
-    [{ dailyAsks: 0 }, '/api/ask/settings'],
-    [{ dailyAsks: 20, other: 1 }, '/api/ask/settings'],
-    [{ dailyTokens: '500000' }, '/api/ask/settings'],
+    [{ dailyAsks: 20 }, '/api/ask/settings'],
+    [{ format: '三段。', dailyTokens: 600_000 }, '/api/ask/settings'],
+    [{ format: '四段。', other: 1 }, '/api/ask/settings'],
     [{ format: 'x'.repeat(501) }, '/api/ask/settings'],
   ];
   for (const [body, url, status = 400] of bad) {
@@ -256,7 +256,7 @@ test('a key pasted into what the page sends is refused, and never said again', a
 
 test('refusals with a code', async (t) => {
   const held = hold();
-  const set = await signedIn(t, { replies: [{ wait: held.wait, text: PLAN }, { text: ANSWER }, ...Array.from({ length: 5 }, () => [{ text: PLAN }, { text: ANSWER }]).flat()] });
+  const set = await signedIn(t, { replies: [{ wait: held.wait, text: PLAN }, { text: ANSWER }, ...Array.from({ length: 6 }, () => [{ text: PLAN }, { text: ANSWER }]).flat()] });
   const { c, chain } = set;
   const first = await c.post('/api/ask/threads', { request: LOOKUP, question: QUESTION });
   await held.entered;
@@ -272,11 +272,10 @@ test('refusals with a code', async (t) => {
   assert.deepEqual([during.queue, during.threads[0].last, during.threads.find((one) => one.id === first.json().thread.id).last], [{ busy: true, queued: 5 }, { status: 'waiting' }, { status: 'working' }]);
   held.open();
   await set.untilIdle();
-  // The day's turns: six were asked, and the allowance is set to six.
-  assert.equal((await c.patch('/api/ask/settings', { dailyAsks: 6 })).statusCode, 200);
-  const limited = await c.post('/api/ask/threads', { request: LOOKUP, question: QUESTION });
-  assert.deepEqual([limited.statusCode, limited.json()], [409, { error: 'ask limit' }]);
-  assert.equal((await c.patch('/api/ask/settings', { dailyAsks: 50 })).statusCode, 200);
+  // The day's turns: six were asked, and a seventh is kept all the same (no allowance of a day since 2026-12-28).
+  const seventh = await c.post('/api/ask/threads', { request: LOOKUP, question: QUESTION });
+  assert.deepEqual([seventh.statusCode, (await c.get('/api/ask')).json().today.asks], [202, 7]);
+  await set.untilIdle();
   // The list has no model to ask.
   chain.setReady(false);
   const noModel = await c.post('/api/ask/threads', { request: LOOKUP, question: QUESTION });
@@ -299,15 +298,12 @@ test('removing a thread is audited, by its number and by how many turns went', a
 
 test('the settings are changed as sent, and audited by the names of what changed', async (t) => {
   const set = await signedIn(t);
-  const changed = await set.c.patch('/api/ask/settings', { dailyAsks: 20 });
+  const changed = await set.c.patch('/api/ask/settings', { format: '三段。' });
   assert.equal(changed.statusCode, 200, changed.body);
-  assert.deepEqual(changed.json(), { settings: { dailyAsks: 20, dailyTokens: 500_000, format: DEFAULT_FORMAT } });
-  assert.deepEqual(set.audited('ask.settings'), [{ action: 'ask.settings', target: '', detail: 'dailyAsks' }]);
+  assert.deepEqual(changed.json(), { settings: { format: '三段。' } });
+  assert.deepEqual(set.audited('ask.settings'), [{ action: 'ask.settings', target: '', detail: 'format' }]);
   // And read back with the overview.
-  assert.equal((await set.c.get('/api/ask')).json().settings.dailyAsks, 20);
-  const both = await set.c.patch('/api/ask/settings', { dailyAsks: 30, dailyTokens: 600_000, format: '三段。' });
-  assert.deepEqual(both.json(), { settings: { dailyAsks: 30, dailyTokens: 600_000, format: '三段。' } });
-  assert.equal(set.audited('ask.settings').at(-1).detail, 'dailyAsks dailyTokens format');
+  assert.equal((await set.c.get('/api/ask')).json().settings.format, '三段。');
 });
 
 test('the events carry numbers alone', async (t) => {

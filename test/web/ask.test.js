@@ -141,11 +141,12 @@ test('what is said while a turn waits, and when it fails', () => {
   assert.equal(waitingWords({ status: 'working', ahead: 0 }), '正在答，慢的模型要一两分钟。可以先离开，答完留在历史里。');
   assert.deepEqual([waitingWords({ status: 'done', ahead: 0 }), waitingWords({ status: 'failed', ahead: 0 })], [null, null]);
   assert.deepEqual(failureWords('restarted'), { text: '工作台重启了，这一轮没有答完。', again: true, link: null });
-  assert.deepEqual(failureWords('failed'), { text: '几个模型都没答上，这一轮不占次数。', again: true, link: null });
+  assert.deepEqual(failureWords('failed'), { text: '几个模型都没答上。', again: true, link: null });
   assert.deepEqual(failureWords('unreadable'), { text: '模型答的东西读不出来。', again: true, link: null });
-  assert.deepEqual(failureWords('too long'), { text: '回答超出了模型的输出上限。把格式里的字数改小，或者把问题问得窄一点。', again: false, link: null });
+  assert.deepEqual(failureWords('too long'), { text: '回答超出了模型的输出上限。这个模型设了上限的，可以调大或者留空；或者把问题问得窄一点。', again: false, link: null });
   assert.deepEqual(failureWords('no model'), { text: '清单里没有管问答的模型。', again: false, link: 'system' });
-  assert.deepEqual(failureWords('ask limit'), { text: '今天的问答额度用完了（轮数或 token）。明天再来，或者在问答设置里调高。', again: false, link: 'settings' });
+  // A turn stopped by the allowance there was before 2026-12-28 is among the failures that are not known: said so, and it may be asked again.
+  assert.deepEqual(failureWords('ask limit'), { text: '这一轮没有答上。', again: true, link: null });
   // One that is not known is said so, and may be asked again.
   assert.deepEqual(failureWords(''), { text: '这一轮没有答上。', again: true, link: null });
 });
@@ -170,7 +171,7 @@ test('Enter sends where there is a mouse and a keyboard, and only the button doe
 
 test('the refusals of the asking page in words', () => {
   assert.equal(refusalWords(new ApiError(409, 'ask busy')), '这一问的上一轮还没答完，等它答完再问。');
-  assert.equal(refusalWords(new ApiError(409, 'ask limit')), '今天的问答额度用完了。明天再来，或者在问答设置里调高。');
+  // No refusal of the workbench says `ask limit` since 2026-12-28, and the page has no words of its own for it.
   assert.equal(refusalWords(new ApiError(409, 'ask no model')), '清单里没有管问答的模型。');
   assert.equal(refusalWords(new ApiError(409, 'ask full')), '这一问已经 30 轮了，另起一问接着说。');
 });
@@ -186,13 +187,13 @@ test('a conversation led to from the asking page comes back to it, at the questi
   assert.equal(backTo({ around: '9', from: '/ask' }), '/ask');
 });
 
-test('the usage of the day in words, against the allowance; a number and its 万 are not parted by the end of a line', () => {
-  // On a phone the line is folded (walked on 2026-12-22): a space that does not break keeps 「50 万」 together.
+test('the usage of the day in words, set against nothing (2026-12-28); a number and its 万 are not parted by the end of a line', () => {
+  // On a phone the line is folded (walked on 2026-12-22): a space that does not break keeps 「10.4 万」 together.
   const tight = '\u00a0';
-  assert.equal(usageWords({ asks: 7, tokens: 104_000 }, { dailyAsks: 50, dailyTokens: 500_000 }), `今天问了 7 轮（上限 50），用了 10.4${tight}万 token（上限 50${tight}万）`);
-  assert.equal(usageWords({ asks: 0, tokens: 900 }, { dailyAsks: 20, dailyTokens: 50_000 }), `今天问了 0 轮（上限 20），用了 900 token（上限 5${tight}万）`);
-  assert.equal(usageWords({ asks: 1, tokens: 1_234_567 }, { dailyAsks: 200, dailyTokens: 2_000_000 }), `今天问了 1 轮（上限 200），用了 123.5${tight}万 token（上限 200${tight}万）`);
-  assert.ok(!/ \u4e07|\u4e07 token/u.test(usageWords({ asks: 1, tokens: 104_000 }, { dailyAsks: 50, dailyTokens: 500_000 }).replace(/10\.4\u00a0万/u, '')), 'no breakable space before 万');
+  assert.equal(usageWords({ asks: 7, tokens: 104_000 }), `今天问了 7 轮，用了 10.4${tight}万 token`);
+  assert.equal(usageWords({ asks: 0, tokens: 900 }), '今天问了 0 轮，用了 900 token');
+  assert.equal(usageWords({ asks: 1, tokens: 1_234_567 }), `今天问了 1 轮，用了 123.5${tight}万 token`);
+  assert.ok(!/ \u4e07|\u4e07 token/u.test(usageWords({ asks: 1, tokens: 104_000 }).replace(/10\.4\u00a0万/u, '')), 'no breakable space before 万');
 });
 
 test('the format of the summaries is a box of six rows, not a field of one line', () => {
@@ -372,10 +373,10 @@ test('where the days the model named held nothing, the page says so of the messa
   assert.match(read('pages/ask/Sources.tsx'), /hadDayMiss\(turn\.request\)/u);
 });
 
-test('what a refusal says: a request that is not as the workbench takes it is said so, with what may be wrong; and the day’s allowance is said alike wherever it stops a turn (2026-12-23)', () => {
-  // Found in review on 2026-12-23: a key pasted into a question was answered by the bare 「工作台拒绝了这次请求」; and a turn stopped by the count said the token was gone.
+test('what a refusal says: a request that is not as the workbench takes it is said so, with what may be wrong (2026-12-23)', () => {
+  // Found in review on 2026-12-23: a key pasted into a question was answered by the bare 「工作台拒绝了这次请求」. (The second thing found that day, of the allowance of the day, is gone with the allowance since 2026-12-28.)
   const refused = refusalOf(Object.assign(new Error('bad'), { code: 'invalid request' }), '工作台拒绝了这次请求');
   assert.deepEqual([refused.words, refused.link], [INVALID_WORDS, null]);
   assert.match(INVALID_WORDS, /问的话或选的范围不合要求/u);
-  assert.deepEqual([failureWords('ask limit').text, failureWords('ask limit').link], ['今天的问答额度用完了（轮数或 token）。明天再来，或者在问答设置里调高。', 'settings']);
+  assert.deepEqual(failureWords('ask limit'), { text: '这一轮没有答上。', again: true, link: null });
 });

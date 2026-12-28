@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node
 import path from 'node:path';
 import { migrate, openDatabase } from '../../src/db/index.js';
 import { REST_BASE_MS } from '../../src/ai/chain.js';
+import { MOST_OUTPUT_TOKENS } from '../../src/todo/llm.js';
 import { auditMaintenanceMode, main, scheduleUptimeExit, startServer } from '../../src/server/main.js';
 import { createSession, hashToken } from '../../src/server/auth/session.js';
 import { assertLoopbackBound } from '../../src/server/security.js';
@@ -935,7 +936,8 @@ test('startServer forwards the configured OpenAI style to the to-do model call',
     assert.deepEqual(init.headers, { 'content-type': 'application/json', authorization: 'Bearer made-up-openai-key' });
     const sent = JSON.parse(init.body);
     assert.equal(sent.model, 'Qwen4-made-up');
-    assert.equal(sent.max_tokens, 2048);
+    // The configuration says nothing of the size: the workbench limits the output to nothing, and asks for the most (2026-12-28).
+    assert.equal(sent.max_tokens, MOST_OUTPUT_TOKENS);
     assert.equal(sent.stream, false);
     assert.equal(Object.hasOwn(sent, 'thinking'), false);
     assert.equal(Object.hasOwn(sent, 'system'), false);
@@ -1000,7 +1002,7 @@ async function withHomeFirst(t, name, { homeDown = false, homeKey = 'made-up-hom
     lines = [];
     return startServer({
       // The finding's rounds are three minutes apart here: a rest that is one round long would show, and the rest of a passed-over model is ten minutes whatever the rounds are.
-      config: { ...config, ai: { ...ONE_MODEL, apiKeys: new Map(homeKey === '' ? [] : [['home.example', homeKey]]), dailyCallCap: config.ai.dailyCallCap, dailyTokenCap: config.ai.dailyTokenCap, batchTokens: config.ai.batchTokens, batchItems: config.ai.batchItems, intervalMinutes: 3, askedFirst: [HOME_FIRST] } },
+      config: { ...config, ai: { ...ONE_MODEL, apiKeys: new Map(homeKey === '' ? [] : [['home.example', homeKey]]), batchTokens: config.ai.batchTokens, batchItems: config.ai.batchItems, intervalMinutes: 3, askedFirst: [HOME_FIRST] } },
       logger: {
         info: (message, data) => lines.push({ level: 'info', message, data }),
         warn: (message, data) => lines.push({ level: 'warn', message, data }),

@@ -86,7 +86,7 @@ const DOWNLOADED = /^message (\d+) (\S+)(?: (\S+))? (\d+)$/;
 /** The kind of an attachment in the words the pages use for it. */
 const KIND_WORDS: Record<string, string> = { image: '图片', video: '视频' };
 
-/** What the audit says was changed of the asking page's settings, in the words of its page. */
+/** What the audit says was changed of the asking page's settings, in the words of its page. The two numbers of an allowance are still named: lines written before 2026-12-28 say them. */
 const ASK_SETTINGS_WORDS: Record<string, string> = { dailyAsks: '每天轮数', dailyTokens: '每天 token', format: '总结格式' };
 
 /** One channel of the system page's section: what was last known of its sync, or null when the workbench said nothing of it. */

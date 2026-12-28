@@ -16,7 +16,7 @@
 
 - Windows 10 及以上，64 位。
 - Node.js 22.23.4，工作台和量子密信采集器用；Python 3.12 加 pycryptodome，企业微信采集器用。两样都可以装在工作台目录里，不动系统。
-- 接哪一路，就要那一路的客户端和账号：企业微信 PC 版（已登录）、量子密信桌面版、一个开了 IMAP 的邮箱。
+- 接哪一路，就要那一路的客户端和账号：企业微信 PC 版（已登录）、量子密信桌面版（目前只在 3.17.2 上试过）、一个开了 IMAP 的邮箱。
 
 ## 安装
 
@@ -28,15 +28,15 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File installer\setup.ps1 -Step check
 ```
 
-从 `-Step check` 开始，往后依次是 `runtime`、`deps`、`build`、`acl`、`configure`、`signin`、`start`、`autostart`、`doctor`；每一步的 `next` 写着下一步的名字。顺序、每一步做什么、接邮箱和企业微信的命令，见 `installer\README.md`。运行时（Node.js 和 Python，不动系统里的）由 `runtime` 这一步按 `RELEASES.md` 下载并核对哈希，所以 `RELEASES.md` 要和 zip 一起取，放在安装目录的 `.gzt-setup\` 下。
+从 `-Step check` 开始，往后依次是 `runtime`、`deps`、`build`、`acl`、`configure`、`signin`、`start`、`autostart`、`doctor`；每一步的 `next` 写着下一步的名字。接各路通道的 `mail`、`wecom`、`qmx` 是可选的，顺序、每一步做什么、它们的命令，见 `installer\README.md`。运行时（Node.js 和 Python，不动系统里的）由 `runtime` 这一步按 `RELEASES.md` 下载并核对哈希，所以 `RELEASES.md` 要和 zip 一起取，放在安装目录的 `.gzt-setup\` 下。
 
 ## 接入三路通道
 
-三路默认都关着，各走各的，接哪几路由你定。接邮箱用 `installer\setup.ps1 -Step mail -Server <邮箱服务器>`，接企业微信用 `-Step wecom`，账号和密码都在弹出的窗口里输入，不经过命令行。
+三路默认都关着，各走各的，接哪几路由你定。接邮箱用 `installer\setup.ps1 -Step mail -Server <邮箱服务器>`，接企业微信用 `-Step wecom`，接量子密信用 `-Step qmx`。账号和密码都在弹出的窗口里输入，不经过命令行。
 
 - 邮箱：通过 IMAP 只读收取。不发信，不改服务器上的已读状态。
 - 企业微信：`collectors\wecom` 里的采集器每 15 分钟一次，从运行中的企业微信进程里读出数据库密钥，在本机解开它的聊天库，写进一份归档库。解密后的明文副本和密钥都留在你的目录里，只有你的账号能读；占的地方随聊天记录增长。
-- 量子密信：`collectors\qmx` 里的采集器是试验性的：做法在一台电脑上用过，摘进仓库的这一份还没有在真实的量子密信上运行过，现在不要接。它的做法是通过调试管道启动量子密信，把收到的消息写到本机，只收不发。
+- 量子密信：`collectors\qmx` 里的采集器通过调试管道启动量子密信，在它的页面里运行一段只读的脚本，把收到的消息和你在电脑上发出的消息写到本机，只收不发。接入以后量子密信改由采集器启动，采集器退出时它跟着退出，登录状态还在。要关掉量子密信，先暂停采集；默认只采新消息，不取更早的。
 
 各路的做法，以及它们在你电脑上留下什么，见 `collectors\wecom\README.md`、`collectors\qmx\README.md` 和 `docs\privacy.md`。
 

@@ -2,11 +2,11 @@
 // what comes out holds nothing that is the person's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, renameSync } from 'node:fs';
+import { mkdirSync, renameSync, statSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SUFFIX, book, makeRoot, put, runSetup, text } from './helpers.js';
-import { REASONS, at, freePort, healthOn, withPassphrase, withRuntimeNode, withoutPassphrase } from './stage.js';
+import { QMX_TASKS, REASONS, at, freePort, healthOn, withPassphrase, withRuntimeNode, withoutPassphrase } from './stage.js';
 
 const WORKBENCH = `GztWorkbench${SUFFIX}`;
 const COLLECTOR = `GztWecomArchive${SUFFIX}`;
@@ -14,6 +14,7 @@ const ACCOUNT = os.userInfo().username;
 const said = (answer) => answer.stdout.split(/\r?\n/u).filter((line) => line.startsWith('[gzt] ')).map((line) => line.slice('[gzt] '.length));
 const report = (root) => runSetup(root, ['-Step', 'doctor', '-TaskSuffix', SUFFIX], { timeout: 180000 });
 const ARCHIVE = 'collectors/wecom/archive/wxwork_chat_archive.db';
+const [ARCHIVE_TASK, WATCHDOG_TASK] = QMX_TASKS;
 
 /** The note of a collector beside its archive. */
 function note(root, channel, fields, folder = 'archive') {
@@ -66,10 +67,11 @@ test('doctor on a root in which everything is in order: every line is there, and
   assert.equal(answer.status, 0, answer.stdout);
   assert.deepEqual(answer.result, { step: 'doctor', status: 'ok', message: '体检通过：工作台在运行，上面各项没有问题。', next: '' });
   const lines = said(answer);
-  // When the archive was last written, in the time of this machine and to the minute.
-  const now = new Date();
+  // When the archive was last written, in the time of this machine and to the minute. It is read from the file itself,
+  // which is what the report reads: the run takes some seconds, and "now" taken after it may be the next minute already.
+  const last = statSync(at(root, ARCHIVE)).mtime;
   const pad = (number) => String(number).padStart(2, '0');
-  const written = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const written = `${last.getFullYear()}-${pad(last.getMonth() + 1)}-${pad(last.getDate())} ${pad(last.getHours())}:${pad(last.getMinutes())}`;
   const expected = [
     `安装目录：${root}`,
     '工作台版本：0.1.0（清单上的版本：0.1.0）',
@@ -182,4 +184,102 @@ test('doctor stops on an update that was cut short, and of a root that was only 
   put(path.join(cut, 'moved.txt'), `${at(bare, 'src/a.js')}\t${path.join(cut, 'old', 'src', 'a.js')}\n`);
   const unfinished = await report(bare);
   assert.ok(said(unfinished).includes('上一次更新没有做完，记录在 .gzt-setup\\update-20260101-000000-01 里。先运行 -Step update，它会把那一次的改动退回去，再重新更新。'));
+});
+
+/** The sound root with the channel of the chat client on too: its two tasks there, its config, and its note in the state given. */
+function qmxOn(root, state, reason = '') {
+  const settings = JSON.parse(text(at(root, 'config/app.json')));
+  settings.qmx = { enabled: true };
+  put(at(root, 'config/app.json'), JSON.stringify(settings));
+  book(root, { tasks: { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [ARCHIVE_TASK]: 'Ready', [WATCHDOG_TASK]: 'Ready' }, freeMemoryBytes: 3210 * 1024 * 1024 });
+  put(at(root, 'collectors/qmx/config.json'), '{}\n');
+  note(root, 'qmx', { state, reason });
+}
+
+test('doctor says of the chat client’s channel what the person can do for the state it is in, and no more (2026-12-28, found in review)', { timeout: 900000 }, async (t) => {
+  const port = await freePort();
+  const health = await healthOn(port);
+  t.after(() => health.close());
+  const hints = {
+    waiting_login: '量子密信这一路：在量子密信的窗口里登录，登录以后采集自己开始。',
+    paused: '量子密信这一路：采集是暂停的，运行 collectors\\qmx\\launcher.ps1 -Resume 恢复。',
+    not_managed: '量子密信这一路：量子密信是自己打开的，先退出它，5 分钟内会自动重新接上。它的设置里如果有开机自动启动，请关掉。',
+    // Nothing for the person to do that the reason above does not say.
+    error: null,
+  };
+  for (const [state, hint] of Object.entries(hints)) {
+    const root = soundRoot(`doctor-qmx-${state}`, port);
+    put(at(root, 'collectors/qmx/archive/zdxlz_chat_archive.db'), 'a stand-in for the archive');
+    qmxOn(root, state, 'a reason made up for the test');
+    // What pauses the capture: the marker, which the launcher leaves first.
+    if (state === 'paused') put(at(root, 'collectors/qmx/archive/collector-state.paused'), 'paused\n');
+    const answer = await report(root);
+    // The lines of the channel besides the two that say what became of the archive and of the collector.
+    const saidOfIt = said(answer).filter((line) => line.startsWith('量子密信这一路：') && !line.includes('采集器没有采到') && !line.includes('归档库'));
+    assert.deepEqual(saidOfIt, hint === null ? [] : [hint], `${state}\n${answer.stdout}`);
+  }
+});
+
+test('right after the channel of the chat client was connected its archive may not be made yet: that is said and is no matter; later it is one, as it always was (2026-12-28, found in review)', { timeout: 900000 }, async (t) => {
+  const port = await freePort();
+  const health = await healthOn(port);
+  t.after(() => health.close());
+  // The archive is made by the task of the channel, which runs a minute after the step registered it.
+  const fresh = soundRoot('doctor-qmx-fresh', port);
+  qmxOn(fresh, 'ok');
+  const just = await report(fresh);
+  assert.equal(just.status, 0, just.stdout);
+  assert.ok(said(just).includes(`量子密信这一路：归档库还没有建出来（${at(fresh, 'collectors/qmx/archive/zdxlz_chat_archive.db')}）。它的归档任务每分钟跑一次，接上以后一两分钟里建出来；过两分钟再运行 -Step doctor 看一次。`), just.stdout);
+  // The config of the collector was written ten minutes ago, and there is still no archive.
+  const late = soundRoot('doctor-qmx-late', port);
+  qmxOn(late, 'ok');
+  const before = new Date(Date.now() - 10 * 60000);
+  utimesSync(at(late, 'collectors/qmx/config.json'), before, before);
+  const answer = await report(late);
+  assert.equal(answer.status, 1, answer.stdout);
+  assert.equal(answer.result.message, '体检没有通过：量子密信这一路的归档库还没有建出来');
+});
+
+test('the doctor reads the pause marker of the chat client’s channel: with it there the capture is said to be paused, and how to resume it, whatever the note says and however old it is (2026-12-28, found in review)', { timeout: 900000 }, async (t) => {
+  const port = await freePort();
+  const health = await healthOn(port);
+  t.after(() => health.close());
+  const paused = '量子密信这一路：采集是暂停的，运行 collectors\\qmx\\launcher.ps1 -Resume 恢复。';
+  // What a stop with the switch leaves: the marker, the note that says "paused", both tasks disabled. Eleven minutes later the note is old.
+  const stopped = soundRoot('doctor-qmx-paused-marker', port);
+  qmxOn(stopped, 'paused', '');
+  put(at(stopped, 'collectors/qmx/archive/collector-state.paused'), 'paused\n');
+  book(stopped, { tasks: { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [ARCHIVE_TASK]: 'Disabled', [WATCHDOG_TASK]: 'Disabled' }, freeMemoryBytes: 3210 * 1024 * 1024 });
+  // The note itself says when it was written: eleven minutes ago.
+  const old = new Date(Date.now() - 11 * 60000).toISOString();
+  note(stopped, 'qmx', { state: 'paused', reason: '', at: old });
+  const lines = said(await report(stopped));
+  assert.ok(lines.includes(paused), `the pause is not said:\n${lines.join('\n')}`);
+  assert.equal(lines.some((line) => line.includes('没有写出新的结果')), false, 'a capture paused on purpose is said to be probably not running');
+  // The note says ok from before while the marker is there (a pause that did not hold): the marker is what counts.
+  put(at(stopped, 'collectors/qmx/archive/zdxlz_chat_archive.db'), 'a stand-in for the archive');
+  note(stopped, 'qmx', { state: 'ok', reason: '' });
+  const held = said(await report(stopped));
+  assert.equal(held.includes('量子密信这一路：采集器最后一次运行采到了。'), false, 'said to be capturing while the marker is there');
+  assert.ok(held.includes(paused));
+  // The note says "paused" and there is no marker: nothing pauses the capture now, and a note eleven minutes old is of a collector that is not running.
+  const none = soundRoot('doctor-qmx-paused-no-marker', port);
+  qmxOn(none, 'paused', '');
+  note(none, 'qmx', { state: 'paused', reason: '', at: old });
+  const stale = said(await report(none));
+  assert.ok(stale.some((line) => line.includes('没有写出新的结果')), 'an old note of a pause with no marker is a collector that is not running');
+  assert.equal(stale.some((line) => line.includes('采集是暂停的')), false);
+});
+
+test('the archive that is not made yet is no matter only while the task that makes it is enabled (2026-12-28, found in review)', { timeout: 900000 }, async (t) => {
+  const port = await freePort();
+  const health = await healthOn(port);
+  t.after(() => health.close());
+  // The step was run a moment ago, and the archive task was disabled before its first run: the archive is not coming.
+  const off = soundRoot('doctor-qmx-fresh-off', port);
+  qmxOn(off, 'ok');
+  book(off, { tasks: { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [ARCHIVE_TASK]: 'Disabled', [WATCHDOG_TASK]: 'Ready' }, freeMemoryBytes: 3210 * 1024 * 1024 });
+  const lines = said(await report(off));
+  assert.equal(lines.some((line) => line.includes('过两分钟再运行 -Step doctor 看一次')), false, `promised an archive that a disabled task will not make:\n${lines.join('\n')}`);
+  assert.ok(lines.includes(`量子密信这一路：归档库还没有建出来（${at(off, 'collectors/qmx/archive/zdxlz_chat_archive.db')}）`), lines.join('\n'));
 });

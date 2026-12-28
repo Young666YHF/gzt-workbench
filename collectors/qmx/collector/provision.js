@@ -2,7 +2,10 @@
  * Creates or completes the collector's config file and the local credential in it, then
  * restricts the file to the current user. Prints one line: "provisioned" or "kept".
  *
- *   node provision.js --config <path> [--client-exe <path>]
+ *   node provision.js --config <path> [--client-exe <path>] [--port <number>]
+ *
+ * --port is for where the default is taken by another program on this machine: the number given
+ * is written into the config, in the place of what stood there.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,6 +15,13 @@ import { spawnSync } from 'node:child_process';
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const KEY_ORDER = ['clientExe', 'port', 'tapDir', 'archiveDir', 'token', 'backfill'];
 const DEFAULTS = { clientExe: '', port: 17931, tapDir: 'tap', archiveDir: 'archive', token: '', backfill: { enabled: false } };
+
+/** The port as the command line gives it, or an error saying what is wrong with it. */
+function portOf(value) {
+  const text = String(value).trim();
+  if (!/^\d{1,5}$/u.test(text) || Number(text) < 1 || Number(text) > 65535) throw new Error('the port must be a whole number from 1 to 65535');
+  return Number(text);
+}
 
 /** System tools are called by full path so that nothing earlier on PATH can answer for them. */
 function systemProgram(name) {
@@ -84,6 +94,8 @@ function provision(configPath, opts = {}) {
   const givenExe = opts.clientExe === undefined || opts.clientExe === null ? '' : String(opts.clientExe).trim();
   if (givenExe) next.clientExe = path.resolve(givenExe);
   next.port = Number.isInteger(current.port) && current.port >= 1 && current.port <= 65535 ? current.port : DEFAULTS.port;
+  // A port given is the port wanted, whatever the config says: the one there was found taken.
+  if (opts.port !== undefined && opts.port !== null) next.port = portOf(opts.port);
   for (const key of ['tapDir', 'archiveDir']) {
     next[key] = typeof current[key] === 'string' && current[key].trim() ? current[key] : DEFAULTS[key];
   }
@@ -110,6 +122,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--config' && argv[i + 1] && !argv[i + 1].startsWith('--')) out.config = argv[++i];
     else if (argv[i] === '--client-exe' && argv[i + 1]) out.clientExe = argv[++i];
+    else if (argv[i] === '--port' && argv[i + 1] && !argv[i + 1].startsWith('--')) out.port = argv[++i];
     else throw new Error('unknown argument: ' + argv[i]);
   }
   return out;
@@ -120,12 +133,14 @@ function main(argv) {
   try {
     args = parseArgs(argv);
     if (!args.config) throw new Error('--config <path> is required');
+    // Read here, so that a port that cannot be used is said before the config is read or written.
+    if (args.port !== undefined) args.port = portOf(args.port);
   } catch (e) {
-    process.stderr.write('usage: node provision.js --config <path> [--client-exe <path>]\n' + e.message + '\n');
+    process.stderr.write('usage: node provision.js --config <path> [--client-exe <path>] [--port <number>]\n' + e.message + '\n');
     return 2;
   }
   try {
-    const result = provision(args.config, { clientExe: args.clientExe });
+    const result = provision(args.config, { clientExe: args.clientExe, port: args.port });
     process.stdout.write(result.output + '\n');
     return 0;
   } catch (e) {
@@ -151,4 +166,4 @@ function provisionDefaults() {
   return { clientExe: DEFAULTS.clientExe, port: DEFAULTS.port, tapDir: DEFAULTS.tapDir, archiveDir: DEFAULTS.archiveDir, token: '', backfill: { ...DEFAULTS.backfill } };
 }
 
-export { provision, provisionDefaults, ownerSid, restrictToOwner, systemProgram, TOKEN_PATTERN, KEY_ORDER, main };
+export { provision, provisionDefaults, ownerSid, restrictToOwner, systemProgram, portOf, TOKEN_PATTERN, KEY_ORDER, main };

@@ -12,7 +12,7 @@ import { ModelsSection } from './ModelsSection.tsx';
 
 /**
  * The model behind the to-dos: the models the workbench may ask in their order (2026-12-21), whether a model can be
- * called, what it has cost today against the day's caps, who the model is told the recipient is and the job
+ * called, what it has cost today, who the model is told the recipient is and the job
  * description the prompt carries, a round asked for now, and the record of the messages judged to be somebody else's
  * business (2026-12-19). The key itself is never shown, only whether there is one.
  */
@@ -50,7 +50,7 @@ export function AiSection() {
   return (
     <Section
       title="大模型"
-      description="规则先筛一遍，够像待办的才送模型。每天的调用和 token 都有上限，超了就只用规则；正文只在这台电脑和模型服务之间走。"
+      description="规则先筛一遍，够像待办的才送模型。调用次数和 token 不设上限；正文只在这台电脑和模型服务之间走。"
       action={
         <button
           type="button"
@@ -84,11 +84,11 @@ export function AiSection() {
             <dl className="mt-3 grid grid-cols-2 gap-3 text-sm @min-[30rem]:grid-cols-4">
               <div>
                 <dt className="text-xs text-muted">今天调用</dt>
-                <dd className="mt-1 tabular-nums">{data.today.calls} / {data.caps.calls} 次</dd>
+                <dd className="mt-1 tabular-nums">{data.today.calls} 次</dd>
               </div>
               <div>
                 <dt className="text-xs text-muted">今天 token</dt>
-                <dd className="mt-1 tabular-nums">{data.today.tokens} / {data.caps.tokens}</dd>
+                <dd className="mt-1 tabular-nums">{data.today.tokens}</dd>
               </div>
               <div>
                 <dt className="text-xs text-muted">送审条数</dt>

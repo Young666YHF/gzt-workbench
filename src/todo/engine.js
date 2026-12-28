@@ -4,8 +4,8 @@
  * asking about goes to the model in batches every few minutes. Nothing here speaks to a channel, and no message
  * text is logged.
  *
- * The four ways back to the rules alone: the model is switched off, there is no key, the day's caps are spent,
- * or one batch's answer will not validate three times. A call that fails is none of them: the candidates wait,
+ * The three ways back to the rules alone: the model is switched off, there is no key, or one batch's answer will
+ * not validate three times. A call that fails is none of them: the candidates wait,
  * and only after three failures do they become rule to-dos. A candidate is never left waiting for ever.
  */
 import { createHash } from 'node:crypto';
@@ -54,9 +54,6 @@ const samePerson = (sender, assignee) => {
   const given = bareName(assignee);
   return (given !== '' && said === given) || (given.length >= 2 && said.includes(given)) || (said.length >= 2 && given.includes(said));
 };
-/** The grey ones go only on a quiet day: fewer than this many calls, and fewer than 100,000 tokens. */
-const QUIET_CALLS = 15;
-const QUIET_TOKENS = 100000;
 
 const clip = (text, count) => [...String(text ?? '')].slice(0, count).join('');
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -328,18 +325,12 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
     const { enabled, role, autoActive, excluded } = settings();
     const inScope = (row) => row.revoked !== 1 && row.muted !== 1 && row.convType !== 'app' && !excluded.includes(row.convId);
     let dayStart = new Date(at).setHours(0, 0, 0, 0);
-    // Only the finding's own calls are the day's calls (2026-12-21): a model tested from the page, and the questions of the page of asking later, are written to the same table and spend nothing here.
-    const usageOn = (start) => db.prepare("SELECT count(*) AS calls, COALESCE(sum(input_tokens + output_tokens), 0) AS tokens FROM ai_jobs WHERE at >= ? AND kind = 'extract'").get(start);
-    let used = usageOn(dayStart);
-    // A long round can cross midnight. A call belongs to the day on which it was made, and the next batch reads
-    // the new day's allowance instead of spending what was left of yesterday's.
+    // A long round can cross midnight. A call belongs to the day on which it was made: the next batch is written, and
+    // looked for among those of the new day. Nothing is counted against a cap: there is none (2026-12-28).
     const syncDay = () => {
       at = now();
       const start = new Date(at).setHours(0, 0, 0, 0);
-      if (start !== dayStart) {
-        dayStart = start;
-        used = usageOn(dayStart);
-      }
+      if (start !== dayStart) dayStart = start;
       return at;
     };
     let made = 0;
@@ -464,13 +455,11 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
       .filter(inScope);
     // Whether a model can be asked is the chain's to say (2026-12-21): the list is the page's, and a model with a key of its own is enough.
     const off = !enabled || !llm.ready('extract');
-    const spent = used.calls >= (ai.dailyCallCap ?? 30) || used.tokens >= (ai.dailyTokenCap ?? 200000);
-    if (off || spent || waiting.length === 0) {
+    if (off || waiting.length === 0) {
       fallback(waiting, true);
       return { sent: 0, made };
     }
 
-    const quiet = used.calls < QUIET_CALLS && used.tokens < QUIET_TOKENS;
     const recent = new Map(
       db.prepare('SELECT m.conv_id AS convId, count(*) AS n FROM candidate_log c JOIN messages m ON m.id = c.message_id WHERE c.sent_at >= ? GROUP BY m.conv_id').all(at - MINUTE).map((row) => [row.convId, row.n]),
     );
@@ -478,13 +467,12 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
     let batch = [];
     let tokens = 0;
     // The sure ones go first, and only then the grey ones: the two never share a call. What the owner gave out is
-    // asked in a batch of its own in between: the model is asked another question of it (2026-12-19). The daily cap
-    // is enforced again before each batch, not here: if midnight passes during the round, the later batches have a new day.
+    // asked in a batch of its own in between: the model is asked another question of it (2026-12-19). If midnight
+    // passes during the round, the later batches have a new day.
     const isOwn = (row) => row.isSelf === 1;
     const groups = [waiting.filter((row) => row.tier === 'send' && !isOwn(row)), waiting.filter((row) => row.tier === 'send' && isOwn(row)), waiting.filter((row) => row.tier === 'grey' && !isOwn(row))];
     for (const group of groups) {
       for (const row of group) {
-        if (row.tier === 'grey' && !quiet) continue;
         const inMinute = recent.get(row.convId) ?? 0;
         if (inMinute >= PER_CONVERSATION_A_MINUTE) continue;
         // Each message tells the model which chat it is in, who sent it, whether it names the recipient and whether
@@ -515,12 +503,6 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
         unsent.push(...one.map((item) => item.row));
         continue;
       }
-      // What this round has already spent counts before the next call is paid for: a round of many batches must not
-      // run past the day's caps because they were read only once, at its beginning.
-      if (used.calls >= (ai.dailyCallCap ?? 30) || used.tokens >= (ai.dailyTokenCap ?? 200000)) {
-        unsent.push(...one.map((item) => item.row));
-        continue;
-      }
       const live = one.filter((item) => inScopeNow(item.row));
       if (live.length === 0) continue;
       const rows = live.map((item) => item.row);
@@ -541,7 +523,6 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
         // A retry is a new transmission. If any row left the scope while the previous answer was on its way, stop
         // this batch rather than sending that text again; everything still in scope can be grouped afresh next round.
         if (rows.some((row) => !inScopeNow(row))) break;
-        if (used.calls >= (ai.dailyCallCap ?? 30) || used.tokens >= (ai.dailyTokenCap ?? 200000)) break;
         const callAt = at;
         let answer;
         try {
@@ -549,7 +530,6 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
           answer = await llm.ask({ system, user, purpose: 'extract', check: (text) => coversBatch(text, rows.map((row) => ({ id: row.id }))) });
         } catch (err) {
           asked += 1;
-          used.calls += 1;
           // The model that failed is named by the chain on the error; where none is named, none is written.
           job.run('extract', 'error', err?.model ?? '', hash, rows.length, 0, 0, 0, String(err?.kind ?? err?.name ?? 'error').slice(0, 40), callAt, err?.modelId ?? '');
           for (const row of rows) failed.run(row.id);
@@ -557,8 +537,6 @@ export function createTodoEngine({ db, config, llm, now = Date.now, publish = ()
           break;
         }
         asked += 1;
-        used.calls += 1;
-        used.tokens += answer.inputTokens + answer.outputTokens;
         // The answer is read against the clock when it arrived; the accounting line keeps the call's own start day.
         const answerAt = now();
         try {

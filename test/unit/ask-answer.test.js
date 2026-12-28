@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { FIXED_NOW } from '../fixtures/ask-corpus.mjs';
-import { ANSWER_MAX_TOKENS, FALLBACK_NOT_FOUND_TEXT, NOT_A_LOOKUP_TEXT, NOTHING_SAID, NOT_FOUND_TEXT, channelWord, citedIn, cutAround, isNothing, lookupInput, numberedLine, outsideText, segmentsOf, uselessAnswer } from '../../src/ask/answer.js';
+import { FALLBACK_NOT_FOUND_TEXT, NOT_A_LOOKUP_TEXT, NOTHING_SAID, NOT_FOUND_TEXT, channelWord, citedIn, cutAround, isNothing, lookupInput, numberedLine, outsideText, segmentsOf, uselessAnswer } from '../../src/ask/answer.js';
 
 /**
  * Reading what a model answered to a lookup of the asking page (2026-12-22): where the sources are in the text, the
@@ -125,7 +125,6 @@ test('what is asked of the model: the rules are in the system part, the question
   assert.ok(user.includes(lines[0]));
   assert.ok(user.includes('上一轮：他让我交整改报告。'));
   assert.ok(!lookupInput({ question: '问', today: '今天', lines }).user.includes('上一轮'));
-  assert.equal(ANSWER_MAX_TOKENS, 2048);
 });
 
 test('a body is cut from where the words hit it, wherever each of them is given; and every numbered line is a line of its own', () => {

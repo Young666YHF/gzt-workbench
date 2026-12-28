@@ -10,9 +10,8 @@ import { DEFAULT_FORMAT } from './summary.js';
  * Nothing here speaks to a model, and nothing of what the page sends is ever repeated in a refusal.
  */
 
-export const DEFAULT_ASK_SETTINGS = Object.freeze({ dailyAsks: 50, dailyTokens: 500_000, format: DEFAULT_FORMAT });
-/** What a setting may be: the least and the most. */
-export const ASK_RANGES = Object.freeze({ dailyAsks: Object.freeze([1, 200]), dailyTokens: Object.freeze([50_000, 2_000_000]) });
+/** The settings of the page: the format of a summary alone since 2026-12-28 (the allowance of a day is gone). */
+export const DEFAULT_ASK_SETTINGS = Object.freeze({ format: DEFAULT_FORMAT });
 export const MOST_FORMAT_CHARACTERS = 500;
 /** The questions the history holds at the most, at a time. */
 export const MOST_THREADS = 100;
@@ -22,7 +21,7 @@ export const MOST_QUESTION_CHARACTERS = 500;
 export const MOST_NOTE_CHARACTERS = 200;
 
 const SETTING = 'ask.settings';
-const SETTINGS = ['dailyAsks', 'dailyTokens', 'format'];
+const SETTINGS = ['format'];
 /** Marks a format may not hold: a format is text over lines, and anything else in it would only be by accident. */
 const NOT_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\t]/u;
 
@@ -38,10 +37,6 @@ export class AskRefusal extends Error {
 const invalid = () => new AskRefusal(400, 'invalid request');
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const inRange = (value, setting) => {
-  const [least, most] = ASK_RANGES[setting];
-  return Number.isSafeInteger(value) && value >= least && value <= most;
-};
 /** Whether a text may be the format of a summary: something in it, no longer than a format may be, and no mark but its line ends. */
 const formatSound = (format) => typeof format === 'string' && format.trim() !== '' && [...format].length <= MOST_FORMAT_CHARACTERS && !NOT_TEXT.test(format);
 
@@ -49,17 +44,12 @@ const formatSound = (format) => typeof format === 'string' && format.trim() !== 
  * What the page sends for the settings, read strictly: a field that is not read here, a value of the wrong kind or
  * out of its range, or nothing at all, is an invalid request.
  * @param {unknown} body
- * @returns {Partial<{ dailyAsks: number, dailyTokens: number, format: string }>}
+ * @returns {Partial<{ format: string }>}
  */
 function readPatch(body) {
   if (!isObject(body)) throw invalid();
   if (Object.keys(body).some((name) => !SETTINGS.includes(name))) throw invalid();
   const given = {};
-  for (const setting of ['dailyAsks', 'dailyTokens']) {
-    if (body[setting] === undefined) continue;
-    if (!inRange(body[setting], setting)) throw invalid();
-    given[setting] = body[setting];
-  }
   if (body.format !== undefined) {
     if (!formatSound(body.format)) throw invalid();
     // As a box of the page writes it, whatever its line ends are.
@@ -117,7 +107,7 @@ const turnOf = (row) => ({
  * @param {import('node:sqlite').DatabaseSync} db a database that has the eleventh migration
  */
 export function createAskStore(db) {
-  /** The settings as they are kept. A row that cannot be read, or that has one of the three missing or out of its range, is as good as none. */
+  /** The settings as they are kept. A row that cannot be read, or whose format is missing or not sound, is as good as none. A row written before 2026-12-28 keeps the two numbers of an allowance by the format: they are not read. */
   const settings = () => {
     const kept = db.prepare('SELECT value FROM settings WHERE key = ?').get(SETTING)?.value ?? null;
     let stored = null;
@@ -126,9 +116,7 @@ export function createAskStore(db) {
     } catch {
       stored = null;
     }
-    if (isObject(stored) && SETTINGS.every((name) => (name === 'format' ? formatSound(stored.format) : inRange(stored[name], name)))) {
-      return { dailyAsks: stored.dailyAsks, dailyTokens: stored.dailyTokens, format: stored.format };
-    }
+    if (isObject(stored) && formatSound(stored.format)) return { format: stored.format };
     return { ...DEFAULT_ASK_SETTINGS };
   };
 
@@ -137,7 +125,7 @@ export function createAskStore(db) {
    * none of it is. The audit says which of the settings were changed, and never what they are.
    * @param {unknown} patch
    * @param {{ audit?: (action: string, target: string, detail: string) => void }} [options]
-   * @returns {{ dailyAsks: number, dailyTokens: number, format: string }}
+   * @returns {{ format: string }}
    */
   const setSettings = (patch, { audit } = {}) => {
     const given = readPatch(patch);

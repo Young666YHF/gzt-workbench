@@ -332,7 +332,7 @@ export function askThread(db, { store, engine, id }) {
 }
 
 /**
- * The overview of the page (2026-12-22): the settings, today's count against the allowance, whether anything would be
+ * The overview of the page (2026-12-22): the settings, today's count, whether anything would be
  * asked, the queue, and the newest questions.
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {{ store: object, engine: object, before?: number }} options `before` a question's id: those older than it

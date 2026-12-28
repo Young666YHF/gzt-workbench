@@ -1,5 +1,5 @@
 import { momentOf, realDay, SPANS } from '../../ask/plan.js';
-import { ASK_RANGES, AskRefusal, MOST_FORMAT_CHARACTERS, MOST_NOTE_CHARACTERS, MOST_QUESTION_CHARACTERS, createAskStore } from '../../ask/store.js';
+import { AskRefusal, MOST_FORMAT_CHARACTERS, MOST_NOTE_CHARACTERS, MOST_QUESTION_CHARACTERS, createAskStore } from '../../ask/store.js';
 import { askOverview, askThread, turnView } from '../read/ask.js';
 import { ID, NOTHING_ASKED, byId, invalid, notFound } from './shared.js';
 
@@ -35,8 +35,6 @@ const ADDED = { type: 'object', properties: { request: REQUEST, question: QUESTI
 const SETTINGS = {
   type: 'object',
   properties: {
-    dailyAsks: { type: 'integer', minimum: ASK_RANGES.dailyAsks[0], maximum: ASK_RANGES.dailyAsks[1] },
-    dailyTokens: { type: 'integer', minimum: ASK_RANGES.dailyTokens[0], maximum: ASK_RANGES.dailyTokens[1] },
     format: { type: 'string', maxLength: MOST_FORMAT_CHARACTERS },
   },
   minProperties: 1,

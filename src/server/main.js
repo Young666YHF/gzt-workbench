@@ -153,7 +153,7 @@ export async function startServer({ config, logger, now = Date.now, onMemoryExit
 
     // The asking page (2026-12-22): a turn is kept first and answered in the background, one at a time, through the
     // same chain of models, for the purpose `ask`. What was left unanswered when the workbench last stopped is written
-    // failed here, between the migration and the listening, and asks nothing of the day's allowance. It holds no timer:
+    // failed here, between the migration and the listening, and asks nothing until then. It holds no timer:
     // it is stopped after the finding of to-dos, by giving up the call being made, and writes nothing after that.
     asking = createAskEngine({
       db,

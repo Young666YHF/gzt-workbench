@@ -34,7 +34,7 @@ function setup(options = {}) {
       return { text: typeof out === 'string' ? out : JSON.stringify({ items: out ?? good(items) }), inputTokens: 100, outputTokens: 50, tookMs: 5, model: 'glm-5.4' };
     },
   };
-  const config = { ai: { baseUrl: 'https://model.invalid', model: 'glm-5.4', apiKey: 'k', timeoutMs: 1000, maxTokens: 2048, dailyCallCap: 30, dailyTokenCap: 200000, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } };
+  const config = { ai: { baseUrl: 'https://model.invalid', model: 'glm-5.4', apiKey: 'k', timeoutMs: 1000, maxTokens: 2048, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } };
   const engine = createTodoEngine({ db, config, llm, now: () => clock, publish: () => {}, logger: { info() {}, warn() {}, error() {} } });
   const say = (conv, text, extra = {}) => seed.message(conv, { text, from: colleague, at: clock - 60000, ...extra });
   const candidates = () =>

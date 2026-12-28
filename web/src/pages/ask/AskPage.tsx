@@ -44,7 +44,6 @@ const EXAMPLES: { words: string; summary: boolean }[] = [
 /** Said on the start of the page, just above the box: what is sent to a model, and what never is. */
 const REMINDER_WORDS = '问的时候，找到的消息原文，和写总结时这段时间里你发的、发给你的消息，都会发给答话的那个模型。静音的会话、应用通知、勾了「不抽待办」的会话不在问答的范围里。';
 const NO_MODEL_WORDS = '清单里没有管问答的模型。';
-const LIMIT_WORDS = '今天的问答额度用完了。明天再来，或者在问答设置里调高。';
 /** How near the bottom of the column the owner is for a new answer to be followed. */
 const NEAR_BOTTOM = 80;
 /** What stands at the top of the column when a new answer is not followed. */
@@ -143,7 +142,7 @@ export function AskPage() {
 
   const data = overview.data;
   // Why nothing can be asked, where that is so: said above the box, with the way to where it can be changed.
-  const cannot = data === null ? null : !data.ready ? NO_MODEL_WORDS : data.today.asks >= data.settings.dailyAsks ? LIMIT_WORDS : null;
+  const cannot = data === null ? null : !data.ready ? NO_MODEL_WORDS : null;
   const settings = data?.settings ?? null;
 
   return (
@@ -413,7 +412,7 @@ function OpenThread({ id, wanted, overview, notice, filled, onFill, now, tellRer
             </div>
           )
         ) : (
-          <ThreadView thread={read.data.thread} turns={turns} now={now} onGo={go} highlight={highlight} onRetry={(turn) => void retry(turn)} onSettings={onSettings} onRemove={remove} answering={answering} />
+          <ThreadView thread={read.data.thread} turns={turns} now={now} onGo={go} highlight={highlight} onRetry={(turn) => void retry(turn)} onRemove={remove} answering={answering} />
         )}
       </div>
       <div className="shrink-0 border-t border-border">

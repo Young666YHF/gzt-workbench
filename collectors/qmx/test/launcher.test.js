@@ -15,7 +15,7 @@ const POWERSHELL = path.join(SYSTEM32, 'WindowsPowerShell', 'v1.0', 'powershell.
 const CSCRIPT = path.join(SYSTEM32, 'cscript.exe');
 const SIDECAR = path.join(QMX, 'collector', 'sidecar.js');
 
-const NOT_MANAGED = '量子密信现在不是经采集器启动的，注销或重启后恢复采集';
+const NOT_MANAGED = '量子密信现在不是经采集器启动的，退出它以后几分钟内恢复采集';
 const UNSUPPORTED = '量子密信 3.18.0.0 暂不支持采集，已照常启动';
 const ABSOLUTE_PATH = /(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]/;
 
@@ -60,7 +60,7 @@ function setup(options = {}) {
 }
 
 /** Runs the real launcher through the harness with the given process table and switches. */
-function launch(f, { switches = {}, procs = [], version = '3.17.2.1', nodeOnPath = '' } = {}) {
+function launch(f, { switches = {}, procs = [], version = '3.17.2.1', nodeOnPath = '', pauseWait = 0, collectorEndsAfter = 0, clientEndsAfter = 0, stopRefused = '', waitSleep = 0, culture = '', stopLingers = 0 } = {}) {
   const out = path.join(f.dir, 'out.json');
   const calls = path.join(f.dir, 'calls.txt');
   fs.writeFileSync(calls, '', 'utf8');
@@ -68,6 +68,8 @@ function launch(f, { switches = {}, procs = [], version = '3.17.2.1', nodeOnPath
     QMX_TEST_LAUNCHER: LAUNCHER, QMX_TEST_CONFIG: f.configPath, QMX_TEST_OUT: out, QMX_TEST_CALLS: calls,
     QMX_TEST_EXE: f.clientExe, QMX_TEST_VERSION: version, QMX_TEST_PROCS: JSON.stringify(procs),
     QMX_TEST_SWITCHES: JSON.stringify(switches), QMX_TEST_NODE_ON_PATH: nodeOnPath,
+    QMX_TEST_PAUSE_WAIT: String(pauseWait), QMX_TEST_COLLECTOR_ENDS_AFTER: String(collectorEndsAfter), QMX_TEST_CLIENT_ENDS_AFTER: String(clientEndsAfter),
+    QMX_TEST_STOP_REFUSED: stopRefused, QMX_TEST_WAIT_SLEEP_MS: String(waitSleep), QMX_TEST_CULTURE: culture, QMX_TEST_STOP_LINGERS: String(stopLingers),
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const recorded = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -75,13 +77,26 @@ function launch(f, { switches = {}, procs = [], version = '3.17.2.1', nodeOnPath
     ...readJson(out),
     starts: recorded.filter((c) => c.kind === 'start'),
     stops: recorded.filter((c) => c.kind === 'stop'),
+    waits: recorded.filter((c) => c.kind === 'wait'),
+    leftovers: recorded.filter((c) => c.kind === 'leftovers'),
     status: status.readStatus({ archiveDir: f.archiveDir }),
     output: result.stdout + result.stderr,
   };
 }
 
-const collectorProcess = (pid = 4100) => ({ ProcessId: pid, Name: 'node.exe', ExecutablePath: 'C:\\fixture\\node.exe', CommandLine: '"C:\\fixture\\node.exe" "' + SIDECAR + '" --config "C:\\fixture\\config.json"' });
+const collectorProcess = (pid = 4100) => ({ ProcessId: pid, Name: 'node.exe', ExecutablePath: 'C:\\fixture\\node.exe', CommandLine: '"C:\\fixture\\node.exe" "' + SIDECAR + '" --config "C:\\fixture\\config.json"', collector: true });
 const clientProcess = (clientExe, pid = 4200) => ({ ProcessId: pid, Name: 'client.exe', ExecutablePath: clientExe, CommandLine: '"' + clientExe + '"' });
+// The client as the collector started it: its main process is the child of the collector, and its helpers and workers are below that.
+const clientTree = (clientExe, main = 4200, parent = 4100) => {
+  const quoted = '"' + clientExe + '"';
+  const row = (ProcessId, ParentProcessId, CommandLine) => ({ ProcessId, ParentProcessId, Name: 'client.exe', ExecutablePath: clientExe, CommandLine, client: true });
+  return [
+    row(main, parent, quoted + ' --remote-debugging-pipe'),
+    row(main + 1, main, quoted + ' --type=crashpad-handler --database=a-folder'),
+    row(main + 2, main, quoted + ' --type=renderer --remote-debugging-pipe --no-sandbox --lang=zh-CN'),
+    row(main + 3, main, quoted + ' C:\\fixture\\app\\resources\\worker\\sign.js C:\\fixture\\app\\resources\\extraResources'),
+  ];
+};
 const NODE = 'C:\\fixture\\node.exe';
 
 test('the version gate compares by prefix and stops at a dot', () => {
@@ -114,7 +129,7 @@ test('before anything ran, -Status prints none', () => {
 });
 
 test('the scripts are ASCII, CRLF, parse without errors and name no absolute path', async (t) => {
-  for (const name of ['launcher.ps1', 'start-hidden.vbs', 'register-task.ps1']) {
+  for (const name of ['launcher.ps1', 'start-hidden.vbs', 'register-task.ps1', 'leftovers.ps1']) {
     await t.test(name, () => {
       assert.ok(fs.existsSync(path.join(QMX, name)), name + ' is missing');
       const bytes = fs.readFileSync(path.join(QMX, name));
@@ -126,14 +141,17 @@ test('the scripts are ASCII, CRLF, parse without errors and name no absolute pat
   }
   // Each system call is named once, inside the launcher's own table; nothing else in the file reaches the system.
   const launcherText = fs.readFileSync(LAUNCHER, 'ascii');
-  for (const [cmdlet, named] of [['Start-Process', 2], ['Stop-Process', 1], ['Get-CimInstance', 1], ['Get-Command', 1], ['Get-Item', 1]]) {
+  for (const [cmdlet, named] of [['Start-Process', 2], ['Stop-Process', 1], ['Get-CimInstance', 1], ['Get-Command', 1], ['Get-Item', 1], ['Start-Sleep', 1]]) {
     assert.equal(launcherText.split(cmdlet).length - 1, named, cmdlet + ' is named outside the system table');
   }
+  // Nothing in the launcher ends the client itself: what is ended through the launcher's own table is a collector process, or
+  // what an instance left behind after that instance exited.
+  assert.equal(/(?:^|[^A-Za-z])taskkill|Win32_Process\b[^\r\n]*Terminate|\.Kill\(/u.test(launcherText), false);
   const out = path.join(tmpDir('launcher-parse'), 'out.json');
   const parsed = powershell(harnessPath(), ['-Mode', 'parse'], { QMX_TEST_LAUNCHER: LAUNCHER, QMX_TEST_OUT: out });
   assert.equal(parsed.status, 0, parsed.stderr);
   assert.equal(readJson(out).errors, 0, 'a script does not parse');
-  assert.ok(readJson(out).files >= 2);
+  assert.ok(readJson(out).files >= 3);
 });
 
 test('a supported client is started through the collector, hidden, with the config and nothing else', () => {
@@ -171,6 +189,52 @@ test('a client that is running on its own is left alone, and the status says so'
   assert.equal(run.status.clientVersion, '3.17.2.1');
 });
 
+test('helpers left over from a client that is gone are not a client running on its own: the collector is started', () => {
+  const f = setup();
+  // Found on a real machine: three helpers days old, from three earlier runs, with no main process above them.
+  const helpers = [
+    { ProcessId: 5101, Name: 'client.exe', ExecutablePath: f.clientExe, CommandLine: '"' + f.clientExe + '" --type=crashpad-handler --database=a-folder' },
+    { ProcessId: 5102, Name: 'client.exe', ExecutablePath: f.clientExe, CommandLine: '"' + f.clientExe + '" --type=renderer --remote-debugging-pipe' },
+    { ProcessId: 5103, Name: 'client.exe', ExecutablePath: f.clientExe, CommandLine: '"' + f.clientExe + '" --type=renderer --lang=zh-CN' },
+  ];
+  const run = launch(f, { procs: helpers, nodeOnPath: NODE });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.starts.length, 1, 'the helpers kept the collector from being started');
+  assert.equal(run.starts[0].file, NODE);
+  assert.equal(run.status, null, 'the launcher wrote a status although the collector writes it');
+});
+
+test('a client process whose command line cannot be read counts as a client running on its own: nothing is started', () => {
+  const f = setup();
+  const unreadable = { ProcessId: 4200, Name: 'client.exe', ExecutablePath: f.clientExe, CommandLine: null };
+  const run = launch(f, { procs: [unreadable] });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.starts.length, 0, 'a second client would have been started');
+  assert.equal(run.status.state, 'not_managed');
+});
+
+test('the workers of the client are not the client: a client that runs with them is one client running on its own', () => {
+  const f = setup();
+  // Found on a real machine: below the main process, six processes of the same program file with no --type=, each running a script.
+  const tree = clientTree(f.clientExe, 4200, 1);
+  const run = launch(f, { procs: tree });
+  assert.equal(run.starts.length, 0, 'a second client would have been started');
+  assert.equal(run.status.state, 'not_managed');
+  assert.equal(run.stops.length, 0);
+});
+
+test('workers the client left behind are not a client running on its own either: the collector is started', () => {
+  const f = setup();
+  // The main process (4200) is gone; its crash handler and its workers are still there, with its number as their parent.
+  const left = clientTree(f.clientExe, 4200, 4100).filter((row) => row.ProcessId !== 4200);
+  assert.equal(left.length, 3);
+  const run = launch(f, { procs: left, nodeOnPath: NODE });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(run.starts.length, 1, 'what the gone client left behind kept the collector from being started');
+  assert.equal(run.starts[0].file, NODE);
+  assert.equal(run.status, null, 'the launcher wrote a status although the collector writes it');
+});
+
 test('an unsupported client version: the client is started on its own, without capture', async (t) => {
   const off = setup();
   const started = launch(off, { version: '3.18.0.0' });
@@ -199,6 +263,7 @@ test('an unsupported client version: the client is started on its own, without c
 
 test('pause: a marker is left, the collector process is stopped, the client is not', () => {
   const f = setup();
+  // Given no time at all, the collector is still there when the launcher looks: it is stopped, as it always was.
   const run = launch(f, { switches: { pause: true }, procs: [collectorProcess(), clientProcess(f.clientExe)] });
   assert.equal(run.code, 0, run.output);
   assert.equal(fs.existsSync(f.paused), true);
@@ -206,6 +271,79 @@ test('pause: a marker is left, the collector process is stopped, the client is n
   assert.equal(run.starts.length, 0);
   assert.equal(run.status.state, 'paused');
   assert.ok(run.status.reason.length > 0);
+  assert.deepEqual(run.leftovers, [], 'nothing named the client the collector started, so nothing was looked for');
+});
+
+test('pause: where the collector ends by itself it is not stopped, the client is given time to exit, and what the instance left behind is ended once', () => {
+  const f = setup();
+  const procs = [collectorProcess(), ...clientTree(f.clientExe)];
+  const run = launch(f, { switches: { pause: true }, procs, pauseWait: 30, collectorEndsAfter: 2, clientEndsAfter: 4 });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(fs.existsSync(f.paused), true);
+  assert.deepEqual(run.stops, [], 'the collector ended by itself and was stopped anyway');
+  assert.deepEqual(run.waits.map((w) => w.ms), [500, 500, 500, 500], 'two waits for the collector, two for the client');
+  assert.deepEqual(run.leftovers, [{ kind: 'leftovers', main: 4200, exe: f.clientExe }], 'the helpers of the instance were not looked for under the number of its main process');
+  assert.equal(run.starts.length, 0);
+  assert.equal(run.status.state, 'paused');
+  assert.ok(run.status.reason.length > 0);
+});
+
+test('pause: where the collector is gone already, only the marker and the status are written', () => {
+  const f = setup();
+  const run = launch(f, { switches: { pause: true }, pauseWait: 30 });
+  assert.equal(run.code, 0, run.output);
+  assert.deepEqual([run.stops.length, run.waits.length, run.leftovers.length, run.starts.length], [0, 0, 0, 0]);
+  assert.equal(fs.existsSync(f.paused), true);
+  assert.equal(run.status.state, 'paused');
+});
+
+test('pause: a collector that never ends is stopped after it was given time, and nothing is waited for after that when no client was named', () => {
+  const f = setup();
+  const run = launch(f, { switches: { pause: true }, procs: [collectorProcess(4100), collectorProcess(4101)], pauseWait: 0 });
+  assert.equal(run.code, 0, run.output);
+  assert.deepEqual(run.stops.map((s) => s.id).sort(), [4100, 4101]);
+  assert.deepEqual(run.leftovers, []);
+  assert.equal(run.status.state, 'paused');
+});
+
+test('pause: a collector that was ended is given five seconds to be gone, and is not taken for one that goes on capturing (2026-12-28, found in review)', () => {
+  const f = setup();
+  // The system goes on listing the process for three looks after it was ended.
+  const run = launch(f, { switches: { pause: true }, procs: [collectorProcess(4100)], pauseWait: 0, stopLingers: 3, waitSleep: 50 });
+  assert.equal(run.code, 0, run.output);
+  assert.deepEqual(run.stops.map((s) => s.id), [4100]);
+  assert.ok(run.waits.length >= 3, `the launcher did not wait for the ended process to be gone: ${run.waits.length} waits`);
+  assert.equal(run.status.state, 'paused');
+});
+
+test('pause: where the client the collector started does not exit in time, the capture is paused all the same and the code (3) says that its window is still open (2026-12-28, found in review)', () => {
+  const f = setup();
+  // The collector ends by itself; the client never does, and it is given one second.
+  const run = launch(f, { switches: { pause: true }, procs: [collectorProcess(), ...clientTree(f.clientExe)], pauseWait: 1, collectorEndsAfter: 2, waitSleep: 200 });
+  assert.equal(run.code, 3, run.output);
+  assert.equal(fs.existsSync(f.paused), true);
+  assert.deepEqual(run.stops, []);
+  assert.deepEqual(run.leftovers, [{ kind: 'leftovers', main: 4200, exe: f.clientExe }], 'what the instance left behind was looked for all the same');
+  assert.equal(run.status.state, 'paused');
+  assert.match(run.output, /the client window is still open/);
+});
+
+test('pause: a collector that cannot be stopped goes on capturing, and the code (2) says that the pause did not hold (2026-12-28, found in review)', () => {
+  const f = setup();
+  const run = launch(f, { switches: { pause: true }, procs: [collectorProcess(4100)], pauseWait: 0, stopRefused: '4100' });
+  assert.equal(run.code, 2, run.output);
+  assert.equal(fs.existsSync(f.paused), true, 'the marker is there first, as always: the watchdog starts nothing from now on');
+  assert.equal(run.status, null, 'no note of "paused" was written over what the collector says of itself');
+  assert.match(run.output, /the collector is still running: the capture is not paused/);
+});
+
+test('the date in a note the launcher writes is the Gregorian one, whatever calendar the person’s Windows shows (2026-12-28, found in review)', () => {
+  for (const culture of ['', 'th-TH', 'ar-SA']) {
+    const f = setup();
+    const run = launch(f, { switches: { pause: true }, culture });
+    assert.equal(run.code, 0, run.output);
+    assert.match(String(run.status.at), /^20\d\d-\d\d-\d\dT/u, culture);
+  }
 });
 
 test('while paused the watchdog starts nothing, and a user who opens the client gets it without capture', async (t) => {

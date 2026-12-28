@@ -4,7 +4,8 @@
 #
 # The questions to the system are asked here and nowhere else, each in a function of its own: Get-MachineFacts,
 # Get-FreeMemoryBytes, Get-PortOwner, Get-TaskState, Enable-Task, Disable-Task, Open-WorkbenchPage, Get-PythonCommand,
-# Get-ProcessesNamed (the process table) and End-Process (the one place a process is ended). A rehearsal of the installer (installer\test) answers them its own way by appending functions of
+# Get-ProcessesNamed (the process table) and End-Process (the one place a process is ended), and where the client of a
+# channel is (Get-ClientFromProcesses, Get-ClientFromShortcuts, Get-InstalledPrograms). A rehearsal of the installer (installer\test) answers them its own way by appending functions of
 # the same names to its copy of this file, which is why nothing else may define a function a second time.
 #
 # ASCII only: Windows PowerShell 5.1 misreads BOM-less files with non-ASCII text. Every sentence shown to a person is
@@ -502,6 +503,23 @@ function Get-OwnCollectorProcess {
     return @($listed | Where-Object { Test-IsOwnCollector $_ })
 }
 
+# Whether a process the system names is the collector of the chat client's channel (the step qmx) running from this
+# root: node.exe whose command line names this root's collectors\qmx\collector\sidecar.js by its full path.
+# The installer never ends it: the collector's own launcher closes it, and with it the client it started.
+function Test-IsOwnQmxCollector {
+    param($Process)
+    if ($null -eq $Process -or $Process -is [array]) { return $false }
+    if ([string]$Process.Name -ine 'node.exe') { return $false }
+    $sidecar = Join-Path $script:Root 'collectors\qmx\collector\sidecar.js'
+    $line = [string]$Process.CommandLine
+    return ($line -ne '' -and $line.IndexOf($sidecar, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+}
+
+function Get-OwnQmxCollectorProcess {
+    $listed = @(Get-ProcessesNamed @('node.exe'))
+    return @($listed | Where-Object { Test-IsOwnQmxCollector $_ })
+}
+
 # Ends processes of this user and waits until each is gone. Nothing else on the machine is touched.
 function Stop-ProcessList {
     param($Processes)
@@ -579,9 +597,11 @@ function Get-PortOwner {
 }
 
 function Get-TaskName {
-    param([Parameter(Mandatory = $true)][ValidateSet('workbench', 'wecom')][string]$Which)
+    param([Parameter(Mandatory = $true)][ValidateSet('workbench', 'wecom', 'qmxArchive', 'qmxWatchdog')][string]$Which)
     $base = 'GztWorkbench'
     if ($Which -eq 'wecom') { $base = 'GztWecomArchive' }
+    if ($Which -eq 'qmxArchive') { $base = 'GztQmxArchive' }
+    if ($Which -eq 'qmxWatchdog') { $base = 'GztQmxWatchdog' }
     return ($base + $script:suffix)
 }
 
@@ -697,4 +717,118 @@ function Get-FreePortNumber {
     } finally {
         $listener.Stop()
     }
+}
+
+# ---------------------------------------------------------------- where the client of a channel is
+
+# The name of the program file of a channel's client, as clients.json beside this file names it. The name is not
+# ASCII, so it is not written in a script. Nothing where the channel is not listed.
+function Get-ClientImageName {
+    param([Parameter(Mandatory = $true)][string]$Channel)
+    $listed = Read-JsonFile (Join-Path $script:LibDir 'clients.json')
+    return ([string](Get-Field (Get-Field $listed $Channel) 'image')).Trim()
+}
+
+# The client's program file where the client is running now, or nothing.
+function Get-ClientFromProcesses {
+    param([Parameter(Mandatory = $true)][string]$ImageName)
+    foreach ($one in @(Get-ProcessesNamed @($ImageName))) {
+        $exe = [string](Get-Field $one 'ExecutablePath')
+        if ($exe -ne '' -and (Test-IsFile $exe)) { return $exe }
+    }
+    return ''
+}
+
+# The folders a shortcut of a program is in: the Start menu and the desktop, of this user and of all users.
+function Get-ShortcutFolders {
+    foreach ($which in @('Programs', 'CommonPrograms', 'DesktopDirectory', 'CommonDesktopDirectory')) {
+        $folder = ''
+        try { $folder = [Environment]::GetFolderPath([Enum]::Parse([Environment+SpecialFolder], $which)) } catch { $folder = '' }
+        if ($folder -ne '') { Write-Output $folder }
+    }
+}
+
+# Where a shortcut points, or nothing where it cannot be read. The shortcut is read, never followed.
+function Get-ShortcutTarget {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $shell = $null
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        return [string]$shell.CreateShortcut($Path).TargetPath
+    } catch {
+        return ''
+    } finally {
+        if ($null -ne $shell) { try { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { } }
+    }
+}
+
+# The client's program file where a shortcut in one of the folders points to it, or nothing. A shortcut that points
+# nowhere, or to something else, is passed over; a shortcut is read, never followed.
+function Get-ClientFromShortcuts {
+    param([Parameter(Mandatory = $true)][string]$ImageName, [string[]]$Folders = @(Get-ShortcutFolders))
+    $shell = $null
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($folder in @($Folders)) {
+            if (-not (Test-IsFolder $folder)) { continue }
+            foreach ($link in @(Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue)) {
+                $target = ''
+                try { $target = [string]$shell.CreateShortcut($link.FullName).TargetPath } catch { $target = '' }
+                if ($target -eq '') { continue }
+                if ([IO.Path]::GetFileName($target) -ine $ImageName) { continue }
+                if (Test-IsFile $target) { return $target }
+            }
+        }
+    } catch {
+        return ''
+    } finally {
+        if ($null -ne $shell) { try { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } catch { } }
+    }
+    return ''
+}
+
+# What the registry lists as installed programs, of this user and of the machine.
+function Get-InstalledPrograms {
+    foreach ($place in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+        try {
+            foreach ($one in @(Get-ItemProperty -Path ($place + '\*') -ErrorAction SilentlyContinue)) { Write-Output $one }
+        } catch { }
+    }
+}
+
+# The client's program file where the list of installed programs says the program is, or nothing.
+function Get-ClientFromInstalled {
+    param([Parameter(Mandatory = $true)][string]$ImageName, $Entries = @(Get-InstalledPrograms))
+    foreach ($one in @($Entries)) {
+        $where = [string](Get-Field $one 'InstallLocation')
+        if ($where.Trim() -ne '') {
+            $candidate = Join-Path $where.Trim().Trim('"') $ImageName
+            if (Test-IsFile $candidate) { return $candidate }
+        }
+        # The icon of the entry is often the program file itself, with the number of its icon after a comma.
+        $icon = ([string](Get-Field $one 'DisplayIcon')).Trim()
+        if ($icon -eq '') { continue }
+        if ($icon.StartsWith('"')) {
+            $cut = $icon.IndexOf('"', 1)
+            if ($cut -gt 0) { $icon = $icon.Substring(1, $cut - 1) }
+        } elseif ($icon.IndexOf(',') -ge 0) {
+            $icon = $icon.Substring(0, $icon.IndexOf(','))
+        }
+        $icon = $icon.Trim()
+        if ([IO.Path]::GetFileName($icon) -ine $ImageName) { continue }
+        if (Test-IsFile $icon) { return $icon }
+    }
+    return ''
+}
+
+# Where the program file of a channel's client is, or nothing where it cannot be found: the client where it is running
+# first, then a shortcut of the Start menu or of the desktop, then the registry's list of installed programs.
+function Find-ChannelClient {
+    param([Parameter(Mandatory = $true)][string]$Channel)
+    $imageName = Get-ClientImageName $Channel
+    if ($imageName -eq '') { return '' }
+    $found = Get-ClientFromProcesses -ImageName $imageName
+    if ($found -eq '') { $found = Get-ClientFromShortcuts -ImageName $imageName }
+    if ($found -eq '') { $found = Get-ClientFromInstalled -ImageName $imageName }
+    return $found
 }

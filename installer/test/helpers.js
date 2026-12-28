@@ -607,6 +607,13 @@ function Get-PythonCommand {
     if ($standIn -ne '') { $flags = @('--require', $standIn) }
     return @{ Exe = [string](Get-Field $book 'pythonExe'); Flags = $flags }
 }
+# Where the client of a channel is: answered from the book (clients: { <channel>: <path> }), so that no test looks for a
+# program of the machine it runs on. An empty answer is a client that cannot be found.
+function Find-ChannelClient {
+    param([string]$Channel)
+    $book = Get-RehearsalBook
+    return [string](Get-Field (Get-Field $book 'clients') $Channel)
+}
 # Nothing outside this fixture root is seen, and nothing outside it is ended: not by a test, and not by an installer
 # whose lookup is broken. The real table is asked once and filtered to what belongs to the fixture, and a process is
 # ended only after being found there again, by id and by its own command line. This is a second gate, on purpose not
@@ -653,7 +660,9 @@ export async function end(...children) {
             }
             return resolve();
           }
-          if (child.exitCode !== null) return resolve();
+          // Ended already, by a code or by a signal: a process that end() itself killed has no code and is named by its
+          // signal, and to ask for its end a second time is to wait for an exit that came already.
+          if (child.exitCode !== null || child.signalCode !== null) return resolve();
           child.once('exit', resolve);
           child.kill();
         }),

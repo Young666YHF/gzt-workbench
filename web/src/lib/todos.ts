@@ -83,9 +83,8 @@ export type TodoOverview = {
 export type Usage = {
   on: boolean;
   hasKey: boolean;
-  state: 'ok' | 'off' | 'no key' | 'over the cap';
+  state: 'ok' | 'off' | 'no key';
   today: { calls: number; tokens: number; items: number };
-  caps: { calls: number; tokens: number };
   lastCallAt: number | null;
   lastError: string;
 };
@@ -311,9 +310,8 @@ export function refusalWords(error: unknown): string | null {
     duplicate: '这个词已经有了。',
     builtin: '内置的词只能关掉，不能改，也不能删。',
     'todo busy': '识别正在跑一轮，等它结束再试。',
-    // The asking page (2026-12-22): one refusal for each of four reasons.
+    // The asking page (2026-12-22): one refusal for each of three reasons.
     'ask busy': '这一问的上一轮还没答完，等它答完再问。',
-    'ask limit': '今天的问答额度用完了。明天再来，或者在问答设置里调高。',
     'ask no model': '清单里没有管问答的模型。',
     'ask full': '这一问已经 30 轮了，另起一问接着说。',
     'not found': '它已经不在了，列表已经更新。',

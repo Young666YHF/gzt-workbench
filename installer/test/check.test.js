@@ -8,11 +8,10 @@ import { ORDER, REQUIRED, SUFFIX, book, end, makeRoot, put, runSetup, settled, s
 
 const MB = 1024 * 1024;
 const SUFFIXED = ['-TaskSuffix', SUFFIX];
-/** Every step there is, by name. */
-/** Every step the command line takes, by name (qmx among them: it is a step that says it is not open). */
+/** Every step of the order of a first install, and of what is run when it is wanted; qmx (the channel of the chat client) is a step of its own. */
 const STEPS = ORDER.map(([one]) => one).concat(['stop', 'update', 'uninstall']);
-/** The names the usage sentence lists: qmx is not usable, so it is not offered. */
-const LISTED = STEPS;
+/** The names the usage sentence lists: every step there is. */
+const LISTED = STEPS.concat(['qmx']);
 
 /** Says of one run what is true of every run of the installer, and answers the run. @param {Awaited<ReturnType<runSetup>>} run @param {string} name */
 function wholesome(run, name) {
@@ -165,7 +164,7 @@ test('what cannot be meant on the command line is refused with the sentence that
     { args: [], words: ['没有给 -Step'], lists: true },
     { args: ['nope'], words: ['没有「nope」这一步'], lists: true },
     { args: ['models'], words: ['没有「models」这一步'], lists: true },
-    { args: ['check', '-Done'], words: ['-Done 只跟在 signin、mail 和 wecom 后面'], lists: true },
+    { args: ['check', '-Done'], words: ['-Done 只跟在 signin、mail、wecom 和 qmx 后面'], lists: true },
     { args: ['check', '-Server', 'imap.example.invalid'], words: ['-Server 只跟在 mail 后面'], lists: true },
     { args: ['check', '-Port', '17801'], words: ['-Port 只跟在 configure 后面'], lists: true },
     { args: ['configure', '-Port', 'abc'], words: ['「abc」'] },
@@ -184,9 +183,25 @@ test('what cannot be meant on the command line is refused with the sentence that
       assert.equal(text(stateFile(root)), undefined, 'a command line that cannot be meant wrote the progress file');
     });
   }
-  // The channel that is not open yet is a step of its own, and says so.
-  const qmx = failed(await runSetup(root, ['-Step', 'qmx', ...SUFFIXED]), ['量子密信这一路在这个版本里还没有开放'], 'qmx');
+  // The channel of the chat client is a step of its own now: on a root without its collector it says what is missing.
+  const qmx = failed(await runSetup(root, ['-Step', 'qmx', ...SUFFIXED]), ['找不到 collectors\\qmx\\collector\\provision.js'], 'qmx');
   assert.equal(qmx.result.message.includes('没有「qmx」这一步'), false);
+  // What only the steps of that channel take is refused with every other.
+  for (const one of [
+    { args: ['check', '-ClientExe', 'D:\\apps\\chat.exe'], words: ['-ClientExe 只跟在 qmx 后面'], lists: true },
+    { args: ['check', '-WithQmx'], words: ['-WithQmx 只跟在 stop 和 start 后面'], lists: true },
+    { args: ['qmx', '-WithQmx'], words: ['-WithQmx 只跟在 stop 和 start 后面'], lists: true },
+    { args: ['stop', '-ClientExe', 'D:\\apps\\chat.exe'], words: ['-ClientExe 只跟在 qmx 后面'], lists: true },
+  ]) {
+    await t.test(one.args.join(' '), async () => {
+      const refused = failed(await runSetup(root, ['-Step', ...one.args, ...SUFFIXED]), one.words, 'usage');
+      if (one.lists) for (const name of LISTED) assert.ok(refused.result.message.includes(name), `the steps are listed: ${name} is missing`);
+      assert.equal(text(stateFile(root)), undefined, 'a command line that cannot be meant wrote the progress file');
+    });
+  }
+  // And -WithQmx is for a root where that channel is connected.
+  const notConnected = failed(await runSetup(root, ['-Step', 'stop', '-WithQmx', ...SUFFIXED]), ['量子密信这一路还没有接上，-WithQmx 用不上'], 'with the channel not connected');
+  assert.equal(notConnected.result.message.includes('工作台已经停下'), false, 'the step did not run');
 });
 
 test('a root works with one suffix of tasks from its first step on', { timeout: 240000 }, async () => {

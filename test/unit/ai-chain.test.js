@@ -257,7 +257,7 @@ function setup(options = {}) {
     },
   });
   const llm = createModelChain({ steps: () => (usable ? [stand(HOME), stand(GLM)] : []), now: () => clock, onPassed: (note) => notes.push(note) });
-  const config = { ai: { baseUrl: 'https://bigmodel.example/api/anthropic', model: GLM.model, apiKey: 'a-made-up-glm-key', timeoutMs: 1000, maxTokens: 2048, dailyCallCap: options.dailyCallCap ?? 30, dailyTokenCap: 200000, batchTokens: 6000, batchItems: options.batchItems ?? 10, intervalMinutes: 10 } };
+  const config = { ai: { baseUrl: 'https://bigmodel.example/api/anthropic', model: GLM.model, apiKey: 'a-made-up-glm-key', timeoutMs: 1000, maxTokens: 2048, batchTokens: 6000, batchItems: options.batchItems ?? 10, intervalMinutes: 10 } };
   const engine = createTodoEngine({ db, config, llm, now: () => clock, publish: () => {}, logger: { info() {}, warn() {}, error() {} } });
   const say = (text = '请于本周五17:00前提交报表') => seed.message(single, { text, from: colleague, at: clock - 60000 });
   const jobs = () => db.prepare('SELECT kind, status, model, model_id AS modelId, error FROM ai_jobs ORDER BY id').all().map((row) => ({ ...row }));
@@ -277,17 +277,6 @@ test('with the first model out of reach the batch is answered by the next in the
   assert.deepEqual([todos().length, todos()[0].tier], [1, 'high']);
   assert.equal(candidates()[0].errors, 0);
   assert.deepEqual(notes.map((note) => [note.model, note.kind]), [[HOME.model, 'network']]);
-});
-
-test("the day's cap is not spent on a model that was passed over", async () => {
-  // Two batches, and calls enough for both only if the passed-over tries are not counted: were they, the second
-  // batch would never be sent and its to-do would come from the rules alone.
-  const { engine, calls, say, jobs, todos } = setup({ answer: HOME_DOWN, dailyCallCap: 2, batchItems: 1 });
-  say();
-  say('请于明天17:00前提交整改报告');
-  await engine.run();
-  assert.deepEqual([calls.map((call) => call.model), todos().map((todo) => todo.tier)], [[HOME.model, GLM.model, GLM.model], ['high', 'high']]);
-  assert.deepEqual(jobs().map((row) => [row.status, row.model]), [['ok', GLM.model], ['ok', GLM.model]]);
 });
 
 test('the later batches of a round do not wait for the model that failed on its first', async () => {
@@ -394,7 +383,7 @@ test('the finding asks the chain for the finding alone: it asks whether anything
     const seed = makeSeeder(db);
     const single = seed.conversation({ title: 'Direct', type: 'single', peer: seed.person('Colleague') });
     seed.message(single, { text: '请于本周五17:00前提交报表', from: single.peer, at: NOW - 60000 });
-    const config = { ai: { apiKey: 'k', timeoutMs: 1000, maxTokens: 2048, dailyCallCap: 30, dailyTokenCap: 200000, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } };
+    const config = { ai: { apiKey: 'k', timeoutMs: 1000, maxTokens: 2048, batchTokens: 6000, batchItems: 10, intervalMinutes: 10 } };
     const engine = createTodoEngine({ db, config, llm, now: () => NOW, publish: () => {}, logger: { info() {}, warn() {}, error() {} } });
     const todos = () => db.prepare('SELECT tier FROM todos ORDER BY id').all().map((row) => row.tier);
     return { engine, todos };

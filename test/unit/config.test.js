@@ -434,16 +434,14 @@ test('files have a quota of their own in the configuration: nine hundred a minut
 });
 test('the model’s settings are read as given, and its key as whether there is one', () => {
   const bare = loadConfig(fixture('cfg-ai-default'));
-  // The model the owner chose on 2026-12-09, by the Anthropic-compatible way; thirty calls and two hundred thousand tokens a day at the most.
+  // The model the owner chose on 2026-12-09, by the Anthropic-compatible way. Since 2026-12-28 how long it may answer is not said (the workbench limits it to nothing), and no calls or tokens of a day are counted.
   assert.deepEqual(bare.ai, {
     baseUrl: 'https://open.bigmodel.cn/api/anthropic',
     model: 'glm-5.4',
     apiStyle: 'anthropic',
     apiKey: '',
     timeoutMs: 60000,
-    maxTokens: 2048,
-    dailyCallCap: 30,
-    dailyTokenCap: 200000,
+    maxTokens: null,
     batchTokens: 6000,
     batchItems: 10,
     intervalMinutes: 10,
@@ -452,17 +450,15 @@ test('the model’s settings are read as given, and its key as whether there is 
     // The keys of the other addresses, handed over whole, for the page that keeps the list (2026-12-21). The one key belongs to the one model, wherever its address says it is asked.
     apiKeys: new Map(),
   });
-  const given = loadConfig(rootWith('cfg-ai-given', { [APP]: { ai: { model: 'glm-4.9', dailyCallCap: 50, intervalMinutes: 5 } }, [SECRETS]: { ai: { apiKey: ' a-made-up-key ' } } }));
-  assert.deepEqual([given.ai.model, given.ai.dailyCallCap, given.ai.intervalMinutes, given.ai.timeoutMs], ['glm-4.9', 50, 5, 60000]);
+  // A configuration written before 2026-12-28, still naming the caps of a day: it is read, says nothing of them, and holds the size it gives.
+  const given = loadConfig(rootWith('cfg-ai-given', { [APP]: { ai: { model: 'glm-4.9', dailyCallCap: 50, dailyTokenCap: 900000, maxTokens: 8192, intervalMinutes: 5 } }, [SECRETS]: { ai: { apiKey: ' a-made-up-key ' } } }));
+  assert.deepEqual([given.ai.model, given.ai.intervalMinutes, given.ai.timeoutMs, given.ai.maxTokens, 'dailyCallCap' in given.ai, 'dailyTokenCap' in given.ai], ['glm-4.9', 5, 60000, 8192, false, false]);
   assert.equal(given.ai.apiKey, 'a-made-up-key', 'the key is there for the one that calls the model, without the room left around it');
   // A key that says nothing is no key.
   assert.equal(loadConfig(rootWith('cfg-ai-blank', { [SECRETS]: { ai: { apiKey: '   ' } } })).ai.apiKey, '');
   for (const [setting, words] of [
     [{ timeoutMs: 999 }, /^ai\.timeoutMs must be a whole number from 1000 to 2147483647, got 999$/],
     [{ maxTokens: 1023 }, /^ai\.maxTokens must be a whole number from 1024 to 2147483647, got 1023$/],
-    [{ dailyCallCap: 0 }, /^ai\.dailyCallCap must be a whole number of at least 1, got 0$/],
-    [{ dailyCallCap: 2.5 }, /^ai\.dailyCallCap must be a whole number of at least 1, got 2\.5$/],
-    [{ dailyTokenCap: 'many' }, /^ai\.dailyTokenCap must be a whole number of at least 1, got the string many$/],
     [{ batchTokens: 99 }, /^ai\.batchTokens must be a whole number from 100 to 2147483647, got 99$/],
     [{ batchItems: 0 }, /^ai\.batchItems must be a whole number from 1 to 50, got 0$/],
     [{ batchItems: 51 }, /^ai\.batchItems must be a whole number from 1 to 50, got 51$/],
@@ -508,10 +504,18 @@ test('the models asked first are read as listed, before the one model, and each 
   const listed = loadConfig(rootWith('cfg-ai-first', { [APP]: { ai: { askedFirst: [HOME_MODEL, { model: 'glm-4.9' }] } } }));
   assert.deepEqual(listed.ai.askedFirst, [
     { model: 'Qwen4-made-up', baseUrl: 'https://home.example', apiStyle: 'openai', timeoutMs: 60000, maxTokens: 4096, apiKey: '' },
-    { model: 'glm-4.9', baseUrl: 'https://open.bigmodel.cn/api/anthropic', apiStyle: 'anthropic', timeoutMs: 60000, maxTokens: 2048, apiKey: '' },
+    { model: 'glm-4.9', baseUrl: 'https://open.bigmodel.cn/api/anthropic', apiStyle: 'anthropic', timeoutMs: 60000, maxTokens: null, apiKey: '' },
   ]);
-  // The one model is unchanged: it is the one asked last, with the one key.
-  assert.deepEqual([listed.ai.model, listed.ai.baseUrl, listed.ai.maxTokens, listed.ai.apiKey], ['glm-5.4', 'https://open.bigmodel.cn/api/anthropic', 2048, '']);
+  // The one model is unchanged: it is the one asked last, with the one key, and (as nothing is said) limited to nothing.
+  assert.deepEqual([listed.ai.model, listed.ai.baseUrl, listed.ai.maxTokens, listed.ai.apiKey], ['glm-5.4', 'https://open.bigmodel.cn/api/anthropic', null, '']);
+});
+
+test('how long a model may answer is said by the configuration or not at all (2026-12-28): a model asked first takes the word of the one model where it says nothing itself', () => {
+  const askedFirst = [HOME_MODEL, { model: 'glm-4.9' }, { model: 'q', baseUrl: 'https://third.example', maxTokens: 1024 }];
+  const nothing = loadConfig(rootWith('cfg-ai-size-nothing', { [APP]: { ai: { askedFirst } } }));
+  assert.deepEqual([nothing.ai.maxTokens, ...nothing.ai.askedFirst.map((one) => one.maxTokens)], [null, 4096, null, 1024]);
+  const said = loadConfig(rootWith('cfg-ai-size-said', { [APP]: { ai: { maxTokens: 8192, askedFirst } } }));
+  assert.deepEqual([said.ai.maxTokens, ...said.ai.askedFirst.map((one) => one.maxTokens)], [8192, 4096, 8192, 1024]);
 });
 
 test('a model asked first uses the key of its own address: the one key stays with the one address, and another address brings its own', () => {

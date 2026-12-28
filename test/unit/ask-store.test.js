@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { DEFAULT_FORMAT } from '../../src/ask/summary.js';
-import { ASK_RANGES, AskRefusal, DEFAULT_ASK_SETTINGS, MOST_FORMAT_CHARACTERS, MOST_NOTE_CHARACTERS, MOST_QUESTION_CHARACTERS, MOST_THREADS, MOST_TURNS, createAskStore } from '../../src/ask/store.js';
+import { AskRefusal, DEFAULT_ASK_SETTINGS, MOST_FORMAT_CHARACTERS, MOST_NOTE_CHARACTERS, MOST_QUESTION_CHARACTERS, MOST_THREADS, MOST_TURNS, createAskStore } from '../../src/ask/store.js';
 import { migrated } from '../helpers.js';
 
 /**
@@ -25,23 +25,25 @@ function kept(t) {
 
 test('the settings are the defaults until they are changed, and a row that cannot be read is as good as none', (t) => {
   const { db, notes, audit, store } = kept(t);
-  assert.deepEqual(DEFAULT_ASK_SETTINGS, { dailyAsks: 50, dailyTokens: 500_000, format: DEFAULT_FORMAT });
-  assert.deepEqual(ASK_RANGES, { dailyAsks: [1, 200], dailyTokens: [50_000, 2_000_000] });
+  // The format is the one setting since 2026-12-28: the allowance of a day is gone.
+  assert.deepEqual(DEFAULT_ASK_SETTINGS, { format: DEFAULT_FORMAT });
   assert.deepEqual(store.settings(), DEFAULT_ASK_SETTINGS);
   const put = (value) => db.prepare("INSERT INTO settings (key, value) VALUES ('ask.settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(value);
-  // Not a JSON text; a value out of its range (each of the three); one of the three missing; not an object.
-  for (const bad of ['{', '{"dailyAsks": 0}', '{"dailyAsks": 5, "dailyTokens": 10, "format": "x"}', '{"dailyAsks": 201, "dailyTokens": 500000, "format": "四段。"}', '{"dailyAsks": 20, "dailyTokens": 500000, "format": "x".repeat(501)}', '{"dailyAsks": 20}', '{"dailyAsks": 20, "dailyTokens": 500000, "format": 7}', '"text"', 'null', '[1]']) {
+  // Not a JSON text; a format missing, too long, or not text; not an object.
+  for (const bad of ['{', '{}', JSON.stringify({ format: 'x'.repeat(501) }), '{"format": 7}', '{"dailyAsks": 20}', '"text"', 'null', '[1]']) {
     put(bad);
     assert.deepEqual(store.settings(), DEFAULT_ASK_SETTINGS, bad);
   }
-  assert.deepEqual(store.setSettings({ dailyAsks: 20 }, { audit }), { dailyAsks: 20, dailyTokens: 500_000, format: DEFAULT_FORMAT });
-  // What was changed is in the database: another store reads it, and nothing else of the settings moved.
-  assert.deepEqual(createAskStore(db).settings(), { dailyAsks: 20, dailyTokens: 500_000, format: DEFAULT_FORMAT });
-  assert.deepEqual(notes, [{ action: 'ask.settings', target: '', detail: 'dailyAsks' }]);
+  // A row written before 2026-12-28 keeps the numbers of an allowance by the format: the format is read, and they are not.
+  put('{"dailyAsks": 20, "dailyTokens": 600000, "format": "三段。"}');
+  assert.deepEqual(store.settings(), { format: '三段。' });
   const format = '三段：完成、在做、需要协调。每段三条，不超过 300 字。';
-  assert.deepEqual(store.setSettings({ dailyAsks: 20, format }, { audit }), { dailyAsks: 20, dailyTokens: 500_000, format });
+  assert.deepEqual(store.setSettings({ format }, { audit }), { format });
+  // What was changed is in the database: another store reads it, the numbers of the old allowance are gone with it, and nothing else moved.
+  assert.deepEqual(createAskStore(db).settings(), { format });
+  assert.equal(JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'ask.settings'").get().value).dailyAsks, undefined);
   // The audit says which of the settings were changed, and never their values.
-  assert.deepEqual(notes.at(-1), { action: 'ask.settings', target: '', detail: 'dailyAsks format' });
+  assert.deepEqual(notes, [{ action: 'ask.settings', target: '', detail: 'format' }]);
   assert.equal(db.prepare("SELECT count(*) AS n FROM settings WHERE key = 'ask.settings'").get().n, 1);
   // A format may run over more lines than one, as a page's box writes them.
   assert.equal(store.setSettings({ format: '四段：\r\n完成、在做、\r需要协调。' }).format, '四段：\n完成、在做、\n需要协调。');
@@ -50,13 +52,13 @@ test('the settings are the defaults until they are changed, and a row that canno
 
 test('what is out of range is refused, and nothing is written', (t) => {
   const { db, notes, audit, store } = kept(t);
-  store.setSettings({ dailyAsks: 20 }, { audit });
+  store.setSettings({ format: '三段。' }, { audit });
   notes.length = 0;
   const before = db.prepare("SELECT value FROM settings WHERE key = 'ask.settings'").get().value;
   for (const patch of [
-    { dailyAsks: 0 }, { dailyAsks: 201 }, { dailyAsks: '20' }, { dailyAsks: 20.5 }, { dailyAsks: null }, { dailyAsks: Number.MAX_SAFE_INTEGER + 2 },
-    { dailyTokens: 49_999 }, { dailyTokens: 2_000_001 }, { dailyTokens: '500000' },
     { format: 'x'.repeat(501) }, { format: '' }, { format: '   ' }, { format: 5 }, { format: null }, { format: '四段：\u0000' }, { format: '四段：\t完成' },
+    // The allowance of a day is gone (2026-12-28): its two numbers are not settings any more, and are refused like any other name that is not read.
+    { dailyAsks: 20 }, { dailyTokens: 600_000 }, { format: '四段。', dailyAsks: 20 },
     { other: 1 }, { dailyAsks: 20, other: 1 }, {}, null, undefined, 'x', [], 20,
   ]) {
     assert.throws(

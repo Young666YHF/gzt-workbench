@@ -122,12 +122,10 @@ function SummaryAnswer({ turn, now, highlight, onGo }: { turn: AskTurn; now: num
 }
 
 /** One turn: what was asked, and what came of it. `first` says it is the first of its question, which a summary shows by its time. */
-function Turn({ turn, first, now, onGo, highlight, onRetry, onSettings }: { turn: AskTurn; first: boolean; now: number; onGo: (n: number) => void; highlight: number | null; onRetry: (turn: AskTurn) => void; onSettings: (opener: HTMLElement | null) => void }) {
+function Turn({ turn, first, now, onGo, highlight, onRetry }: { turn: AskTurn; first: boolean; now: number; onGo: (n: number) => void; highlight: number | null; onRetry: (turn: AskTurn) => void }) {
   const waiting = waitingWords(turn);
   const failure = turn.status === 'failed' ? failureWords(turn.error) : null;
   const summary = turn.kind === 'summary';
-  // The way to the settings of the page, for a failure they can change: the focus comes back to it.
-  const settingsButton = useRef<HTMLButtonElement>(null);
   // What is copied: a lookup as it is shown; a summary only the lines that are shown.
   const copied = summary ? copyText(linesOf(turn.parts), shownWhole(turn.sources)) : plainOf(turn.parts);
   const meta = turn.status === 'done' ? [turn.model, tookWords(turn.tookMs), `${turn.tokens} token`].join(' · ') : '';
@@ -153,11 +151,6 @@ function Turn({ turn, first, now, onGo, highlight, onRetry, onSettings }: { turn
             <Link to="/system" className={sentenceLink}>
               去系统页
             </Link>
-          )}
-          {failure.link === 'settings' && (
-            <button ref={settingsButton} type="button" onClick={() => onSettings(settingsButton.current)} className={sentenceLink}>
-              问答设置
-            </button>
           )}
         </div>
       </div>
@@ -186,14 +179,13 @@ function Turn({ turn, first, now, onGo, highlight, onRetry, onSettings }: { turn
 /**
  * The question and its turns. `answering` says a turn of it is waiting or being answered: it cannot be removed then.
  */
-export function ThreadView({ thread, turns, now, onGo, highlight, onRetry, onSettings, onRemove, answering }: {
+export function ThreadView({ thread, turns, now, onGo, highlight, onRetry, onRemove, answering }: {
   thread: AskThread;
   turns: AskTurn[];
   now: number;
   onGo: (n: number, turn: number) => void;
   highlight: { turn: number; n: number } | null;
   onRetry: (turn: AskTurn) => void;
-  onSettings: (opener: HTMLElement | null) => void;
   onRemove: () => Promise<unknown>;
   answering: boolean;
 }) {
@@ -223,7 +215,7 @@ export function ThreadView({ thread, turns, now, onGo, highlight, onRetry, onSet
       </div>
       <ol className="divide-y divide-rule">
         {turns.map((turn, at) => (
-          <Turn key={turn.id} turn={turn} first={at === 0} now={now} onGo={(n) => onGo(n, turn.id)} highlight={highlight?.turn === turn.id ? highlight.n : null} onRetry={onRetry} onSettings={onSettings} />
+          <Turn key={turn.id} turn={turn} first={at === 0} now={now} onGo={(n) => onGo(n, turn.id)} highlight={highlight?.turn === turn.id ? highlight.n : null} onRetry={onRetry} />
         ))}
       </ol>
       {askRemove && (

@@ -187,7 +187,7 @@ export function todoUsage(db, { config, now = Date.now(), ready }) {
   const lastError = db.prepare("SELECT error FROM ai_jobs WHERE kind = 'extract' AND status != 'ok' ORDER BY id DESC LIMIT 1").get()?.error ?? '';
   const on = db.prepare("SELECT value FROM settings WHERE key = 'todo.enabled'").get()?.value !== 'false';
   const hasKey = ready === undefined ? String(config.ai?.apiKey ?? '') !== '' : ready() === true;
-  const caps = { calls: config.ai?.dailyCallCap ?? 30, tokens: config.ai?.dailyTokenCap ?? 200000 };
-  const state = !on ? 'off' : !hasKey ? 'no key' : today.calls >= caps.calls || today.tokens >= caps.tokens ? 'over the cap' : 'ok';
-  return { on, hasKey, state, today: { calls: today.calls, tokens: today.tokens, items: today.items }, caps, lastCallAt: today.lastCallAt ?? null, lastError };
+  // Nothing is set against a cap since 2026-12-28: the count is told, and that is all.
+  const state = !on ? 'off' : !hasKey ? 'no key' : 'ok';
+  return { on, hasKey, state, today: { calls: today.calls, tokens: today.tokens, items: today.items }, lastCallAt: today.lastCallAt ?? null, lastError };
 }

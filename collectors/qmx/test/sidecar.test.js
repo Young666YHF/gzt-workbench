@@ -46,6 +46,7 @@ async function waitFor(predicate, ms = 5000) {
 /** A stand-in for the client process that answers the debugging pipe like Chromium does. */
 function fakeClient(options = {}) {
   const child = new EventEmitter();
+  child.pid = 4242;
   const frames = [];
   const evaluations = [];
   child.stderr = new PassThrough();
@@ -54,6 +55,13 @@ function fakeClient(options = {}) {
     frames.push(msg.method);
     if (options.silent) return;
     if (msg.method === 'Browser.getVersion') return send({ id: msg.id, result: { product: 'Chrome/126.0' } });
+    // What a client that does not know the request answers; one that closes on it says so through `options.closesOnRequest`.
+    if (msg.method === 'Browser.close') {
+      if (options.closeError) return send({ id: msg.id, error: { code: -32601, message: CDP_SECRET + ' was not found' } });
+      // `closesAfter`: how long a real client takes to go after it was asked (a moment, not the same tick).
+      if (options.closesOnRequest) setTimeout(() => child.emit('exit', 0), options.closesAfter ?? 0);
+      return send({ id: msg.id, result: {} });
+    }
     if (msg.method === 'Target.getTargets') {
       return send({ id: msg.id, result: { targetInfos: [
         { type: 'page', targetId: 'T1', url: 'file:///fixture/index.html' },
@@ -69,6 +77,8 @@ function fakeClient(options = {}) {
   };
   const fromSidecar = new PassThrough();   // what the collector writes into the pipe (duplex, like a real pipe end)
   fromSidecar.on('data', (chunk) => { for (const frame of chunk.toString().split('\0').filter(Boolean)) handle(JSON.parse(frame)); });
+  // A client that exits by itself once the pipe is gone, as the real one does.
+  if (options.exitsWhenPipeCloses) fromSidecar.on('close', () => setImmediate(() => child.emit('exit', 0)));
   child.stdio = [null, null, child.stderr, fromSidecar, new PassThrough()];
   return { child, frames, evaluations };
 }
@@ -92,6 +102,7 @@ async function env(t, options = {}) {
   const lines = [];
   const spawned = [];
   const exits = [];
+  const cleanups = [];
   let client = null;
   const deps = {
     log: (...parts) => lines.push(parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ')),
@@ -99,9 +110,11 @@ async function env(t, options = {}) {
     exit: (code) => { exits.push(code); },
     delays: { fast: [0], attempt: 15, slow: 15, hello: 30, inject: 5, load: 5 },
     spawn: (file, args, spawnOptions) => { spawned.push({ file, args, spawnOptions }); client = fakeClient(options.client); return client.child; },
+    // What is left behind is seen to by a stand-in: no program of the machine is started from a test.
+    cleanup: (pid) => { cleanups.push(pid); return true; },
   };
   t.after(async () => { await srv.stop(); });
-  return { dir, port, clientExe, configPath, lines, spawned, exits, deps, client: () => client, statusFile: path.join(dir, 'archive', 'collector-status.json') };
+  return { dir, port, clientExe, configPath, lines, spawned, exits, cleanups, deps, client: () => client, statusFile: path.join(dir, 'archive', 'collector-status.json'), pausedFile: path.join(dir, 'archive', 'collector-state.paused') };
 }
 
 async function runMain(e, configPath = e.configPath) {
@@ -212,6 +225,156 @@ test('main: the client is started with the debugging pipe, the page is injected,
     socket.on('connect', () => { socket.destroy(); resolve(); });
     socket.on('error', reject);
   }));
+});
+
+test('main, run the way the launcher runs it (no log of anyone\'s), keeps its log in the archive folder', async (t) => {
+  const e = await env(t);
+  delete e.deps.log;
+  e.deps.delays.hello = 60000;   // keep the re-scan out of this test
+  const code = runMain(e);
+  await waitFor(() => e.client() && e.client().evaluations.length === 1);
+  const file = path.join(e.dir, 'archive', 'collector.log');
+  const text = fs.readFileSync(file, 'utf8');
+  assert.match(text, /client started with the debugging pipe/);
+  assert.match(text, /pipe handshake ok after 1 attempt/);
+  assert.match(text, /agent injected into the main window/);
+  // The fixture client has no page that says hello, so nothing after the injection is to be expected here.
+  for (const secret of SECRET_TEXTS) assert.equal(text.includes(secret), false);
+  e.client().child.emit('exit', 0);
+  await waitFor(() => e.exits.length === 1);
+  await code;
+});
+
+test('the pause marker: the client is asked to close the way it closes from its own menu, it does, and what it left behind is seen to', async (t) => {
+  // The client takes four looks to go (found in review on 2026-12-28: it was asked again on every look meanwhile).
+  const e = await env(t, { client: { closesOnRequest: true, closesAfter: 90 } });
+  Object.assign(e.deps.delays, { hello: 60000, marker: 20, close: 200, exit: 600 });
+  const code = runMain(e);
+  await waitFor(() => e.client() && e.client().evaluations.length === 1);
+  // Before the marker nothing is asked of the client beyond the capture.
+  assert.equal(e.client().frames.includes('Browser.close'), false);
+  assert.equal(srv.state.handshake.status, 'connected');
+  const before = status.readStatus({ archiveDir: path.join(e.dir, 'archive') });
+  assert.ok(before, 'the collector wrote no status');
+
+  fs.writeFileSync(e.pausedFile, 'paused by a test\n', 'utf8');
+  await waitFor(() => e.exits.length === 1, 5000);
+  assert.deepEqual(e.exits, [0]);
+  assert.equal(await code, 0);
+  assert.equal(e.client().frames.filter((m) => m === 'Browser.close').length, 1, 'the client was asked to close exactly once');
+  assert.equal(e.lines.join('\n').split('the pause marker is there: closing the client').length - 1, 1, 'the pause is logged once');
+  assert.deepEqual(e.cleanups, [4242], 'what the instance left behind was seen to under the number of its main process');
+  // The note that says "paused" is the launcher's to write: nothing was written after the marker.
+  assert.deepEqual(status.readStatus({ archiveDir: path.join(e.dir, 'archive') }), before);
+  const log = e.lines.join('\n');
+  assert.match(log, /the pause marker is there: closing the client/);
+  assert.match(log, /the client closed as it was asked to/);
+  assert.equal(log.includes('the debugging pipe was closed'), false, 'the pipe was closed although the client had closed by itself');
+});
+
+test('the pause marker: a client that does not close on request is closed by the pipe, as it always was, and never by force', async (t) => {
+  for (const options of [{ exitsWhenPipeCloses: true }, { exitsWhenPipeCloses: true, closeError: true }]) {
+    const e = await env(t, { client: options });
+    Object.assign(e.deps.delays, { hello: 60000, marker: 20, close: 200, exit: 600 });
+    const code = runMain(e);
+    await waitFor(() => e.client() && e.client().evaluations.length === 1);
+    fs.writeFileSync(e.pausedFile, 'paused by a test\n', 'utf8');
+    await waitFor(() => e.exits.length === 1, 5000);
+    assert.deepEqual(e.exits, [0]);
+    assert.equal(await code, 0);
+    assert.deepEqual(e.cleanups, [4242]);
+    const log = e.lines.join('\n');
+    assert.match(log, /the client did not close as it was asked to/);
+    assert.match(log, /the debugging pipe was closed/);
+    assert.equal(log.includes(CDP_SECRET), false, 'what the client answered about the request was logged');
+    assert.equal(/kill|terminate/iu.test(log), false, 'something says the client was ended by force');
+  }
+});
+
+test('the pause marker: where the client does not exit after the pipe was closed, the collector ends all the same after the time given', async (t) => {
+  const e = await env(t);
+  Object.assign(e.deps.delays, { hello: 60000, marker: 20, close: 100, exit: 300 });
+  const code = runMain(e);
+  await waitFor(() => e.client() && e.client().evaluations.length === 1);
+  fs.writeFileSync(e.pausedFile, 'paused by a test\n', 'utf8');
+  await waitFor(() => e.exits.length === 1, 5000);
+  assert.deepEqual(e.exits, [0]);
+  assert.equal(await code, 0);
+  // The client has not exited, so nothing of an exited instance was looked for.
+  assert.deepEqual(e.cleanups, []);
+  assert.match(e.lines.join('\n'), /the client did not exit after the pipe was closed; the collector ends all the same/);
+});
+
+test('a pause marker that is there before the collector starts: nothing is started and no note is written over the launcher’s (2026-12-28, found in review)', async (t) => {
+  const e = await env(t);
+  fs.mkdirSync(path.dirname(e.pausedFile), { recursive: true });
+  fs.writeFileSync(e.pausedFile, 'paused by a test\n', 'utf8');
+  assert.equal(await runMain(e), 0);
+  // Not the service (its port is still free), not the client, and no note: the launcher's own stays as it wrote it.
+  const free = await new Promise((done) => { const server = net.createServer(); server.once('error', () => done(false)); server.listen(e.port, '127.0.0.1', () => server.close(() => done(true))); });
+  assert.deepEqual([free, e.spawned.length, fs.existsSync(e.statusFile)], [true, 0, false]);
+  assert.match(e.lines.join('\n'), /the pause marker is already there: nothing is started/);
+});
+
+test('when the client exits on its own, what its instance left behind is seen to before the collector ends', async (t) => {
+  const e = await env(t);
+  e.deps.delays.hello = 60000;   // keep the re-scan out of this test
+  const code = runMain(e);
+  await waitFor(() => e.client() && e.client().evaluations.length === 1);
+  e.client().child.emit('exit', 1);
+  await waitFor(() => e.exits.length === 1);
+  assert.deepEqual([e.cleanups, e.exits], [[4242], [0]]);
+  assert.equal(await code, 0);
+  assert.equal(e.client().frames.includes('Browser.close'), false, 'a client that exits by itself is not asked to close');
+
+  // Where it cannot be seen to, that is said in the log, and the collector still ends cleanly.
+  const failed = await env(t);
+  failed.deps.delays.hello = 60000;
+  failed.deps.cleanup = () => Promise.resolve(false);
+  const second = runMain(failed);
+  await waitFor(() => failed.client() && failed.client().evaluations.length === 1);
+  failed.client().child.emit('exit', 0);
+  await waitFor(() => failed.exits.length === 1);
+  assert.equal(await second, 0);
+  assert.match(failed.lines.join('\n'), /what the client left behind could not be seen to/);
+});
+
+test('endLeftovers starts the PowerShell of the system by its full path, with the script, the number and the program file', async () => {
+  const runs = [];
+  const spawnStandIn = (file, args, options) => {
+    const worker = new EventEmitter();
+    worker.killed = false;
+    worker.kill = () => { worker.killed = true; };
+    runs.push({ file, args, options, worker });
+    return worker;
+  };
+  const script = path.resolve(sidecar.LEFTOVERS);
+  assert.equal(path.basename(script), 'leftovers.ps1');
+  assert.equal(fs.existsSync(script), true, 'the script is not where the collector looks for it');
+  const exe = path.join('C:', 'fixture', 'client with spaces', 'client.exe');
+  const pending = sidecar.endLeftovers(script, exe, 4242, spawnStandIn);
+  assert.equal(runs.length, 1);
+  const run = runs[0];
+  assert.equal(path.basename(run.file).toLowerCase(), 'powershell.exe');
+  assert.ok(path.isAbsolute(run.file) && run.file.toLowerCase().includes(path.join('windowspowershell', 'v1.0')), 'not the PowerShell of the system: ' + run.file);
+  assert.deepEqual(run.args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-MainPid', '4242', '-ClientExe', exe]);
+  assert.deepEqual([run.options.windowsHide, run.options.stdio], [true, 'ignore']);
+  run.worker.emit('exit', 0);
+  assert.equal(await pending, true);
+
+  const failed = [];
+  const failing = (file, args, options) => { const worker = spawnStandIn(file, args, options); failed.push(worker); return worker; };
+  const errored = sidecar.endLeftovers(script, exe, 1, failing);
+  failed[0].emit('error', new Error('fixture: ' + CDP_SECRET));
+  assert.equal(await errored, false);
+  const nonzero = sidecar.endLeftovers(script, exe, 1, failing);
+  failed[1].emit('exit', 1);
+  assert.equal(await nonzero, false);
+  // A number that cannot be one of a process starts nothing.
+  assert.equal(await sidecar.endLeftovers(script, exe, undefined, failing), false);
+  assert.equal(await sidecar.endLeftovers(script, exe, 0, failing), false);
+  assert.equal(await sidecar.endLeftovers(script, exe, 4242, () => { throw new Error('fixture spawn failure'); }), false);
+  assert.equal(failed.length, 2, 'a program was started for a number that cannot be one of a process');
 });
 
 test('main: what is missing or broken is reported in the status file, and nothing half-started is left', async (t) => {

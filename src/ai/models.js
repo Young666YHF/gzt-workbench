@@ -60,6 +60,9 @@ const inRange = (value, setting) => {
   return Number.isSafeInteger(value) && value >= least && value <= most;
 };
 
+/** Whether a model's size is as it is kept: a number in its range, or null where its output is not limited (2026-12-28). */
+const sizeSound = (value) => value === null || inRange(value, 'maxTokens');
+
 /** A model as it is kept and given out: these fields and no other, so that nothing sent with it is ever kept. */
 const copy = (entry) => ({
   id: entry.id,
@@ -68,7 +71,7 @@ const copy = (entry) => ({
   baseUrl: entry.baseUrl,
   model: entry.model,
   timeoutMs: entry.timeoutMs,
-  maxTokens: entry.maxTokens,
+  maxTokens: entry.maxTokens ?? null,
   enabled: entry.enabled,
   purposes: { extract: entry.purposes.extract === true, ask: entry.purposes.ask === true },
 });
@@ -80,14 +83,16 @@ const whole = (entry) =>
   STYLES.includes(entry.apiStyle) &&
   typeof entry.baseUrl === 'string' && entry.baseUrl.length <= MOST_ADDRESS && isSecureAddress(entry.baseUrl) &&
   typeof entry.model === 'string' && entry.model.trim() !== '' && entry.model === entry.model.trim() && [...entry.model].length <= MOST_MODEL && !/[\r\n\t]/u.test(entry.model) &&
-  inRange(entry.timeoutMs, 'timeoutMs') && inRange(entry.maxTokens, 'maxTokens') &&
+  inRange(entry.timeoutMs, 'timeoutMs') && sizeSound(entry.maxTokens) &&
   typeof entry.enabled === 'boolean' &&
   isObject(entry.purposes) && PURPOSES.every((purpose) => typeof entry.purposes[purpose] === 'boolean') && PURPOSES.some((purpose) => entry.purposes[purpose]);
 
 /**
  * What the page sends for one model, read strictly: a field that is not read here, or a value of the wrong kind or
- * out of its range, is an invalid request, and nothing of it is repeated. Whole (`add`): a model's own five settings
- * and maybe a key; in part (`update`): any of those, the switch, the purposes, and a key to set or to clear.
+ * out of its range, is an invalid request, and nothing of it is repeated. Whole (`add`): a model's own settings, the
+ * size among them or not (2026-12-28: a model whose output is not limited says none), and maybe a key; in part
+ * (`update`): any of those, the switch, the purposes, and a key to set or to clear. The size may be given as null, which
+ * is to say that the model has none.
  */
 function readInput(body, { whole: all }) {
   if (!isObject(body)) throw invalid();
@@ -111,10 +116,13 @@ function readInput(body, { whole: all }) {
     if (model === '' || [...model].length > MOST_MODEL || /[\r\n\t]/u.test(model)) throw invalid();
     given.model = model;
   }
-  for (const setting of ['timeoutMs', 'maxTokens']) {
-    if (body[setting] === undefined) continue;
-    if (!inRange(body[setting], setting)) throw invalid();
-    given[setting] = body[setting];
+  if (body.timeoutMs !== undefined) {
+    if (!inRange(body.timeoutMs, 'timeoutMs')) throw invalid();
+    given.timeoutMs = body.timeoutMs;
+  }
+  if (body.maxTokens !== undefined) {
+    if (!sizeSound(body.maxTokens)) throw invalid();
+    given.maxTokens = body.maxTokens;
   }
   if (body.enabled !== undefined) {
     if (typeof body.enabled !== 'boolean') throw invalid();
@@ -169,7 +177,7 @@ export function createModelStore({ db, config, secretsFile, lockFile, fetch }) {
   const fromFile = (ai = {}) =>
     [...(Array.isArray(ai.askedFirst) ? ai.askedFirst : []), ai].map((entry) => {
       const model = String(entry.model).trim();
-      return { id: fileIdOf(hostOf(entry.baseUrl), model), label: [...model].slice(0, MOST_LABEL).join(''), apiStyle: entry.apiStyle, baseUrl: entry.baseUrl, model, timeoutMs: entry.timeoutMs, maxTokens: entry.maxTokens, enabled: true, purposes: both() };
+      return { id: fileIdOf(hostOf(entry.baseUrl), model), label: [...model].slice(0, MOST_LABEL).join(''), apiStyle: entry.apiStyle, baseUrl: entry.baseUrl, model, timeoutMs: entry.timeoutMs, maxTokens: entry.maxTokens ?? null, enabled: true, purposes: both() };
     });
 
   /** The list, and where it comes from. Reads nothing from anywhere but the database, and writes nothing. */
@@ -302,7 +310,8 @@ export function createModelStore({ db, config, secretsFile, lockFile, fetch }) {
 
     /**
      * The client of one model, for a call that is not the finding of to-dos (a model tested from the page): that
-     * model alone, whether it is on or not, with the key of its own host and the wait and the size the caller gives.
+     * model alone, whether it is on or not, with the key of its own host and the wait and the size the caller gives
+     * (the size of a call is a ceiling on the model's own, where the model has one).
      * @throws {ModelRefusal} 404 where there is no such model, 409 where it has no key
      */
     client(id, { timeoutMs, maxTokens, plain = false } = {}) {
@@ -315,7 +324,7 @@ export function createModelStore({ db, config, secretsFile, lockFile, fetch }) {
     /** Adds a model at the end of the list, on and serving both purposes. */
     add(input, { audit } = {}) {
       const given = readInput(input, { whole: true });
-      if (['apiStyle', 'baseUrl', 'model', 'timeoutMs', 'maxTokens'].some((name) => given[name] === undefined)) throw invalid();
+      if (['apiStyle', 'baseUrl', 'model', 'timeoutMs'].some((name) => given[name] === undefined)) throw invalid();
       namesNoKey(given);
       const { apiKey, ...own } = given;
       return change((models) => {

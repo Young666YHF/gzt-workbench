@@ -54,8 +54,6 @@ function setup(options = {}) {
       apiKey: options.key ?? 'k',
       timeoutMs: 1000,
       maxTokens: 2048,
-      dailyCallCap: options.dailyCallCap ?? 30,
-      dailyTokenCap: options.dailyTokenCap ?? 200000,
       batchTokens: options.batchTokens ?? 6000,
       batchItems: options.batchItems ?? 10,
       intervalMinutes: 10,
@@ -153,7 +151,7 @@ test('a message that was filled in after it was scored is scored again', async (
   assert.equal(todos().length, 1);
 });
 
-test('what is sent: the sure ones first, ten at the most and six thousand tokens at the most; the grey ones only when the day is quiet', async () => {
+test('what is sent: the sure ones first, ten at the most and six thousand tokens at the most; the grey ones after them, on any day (2026-12-28)', async () => {
   const { engine, calls, say, single, group, candidates } = setup({ batchItems: 2 });
   const sure = [say(single, ASK), say(single, ASK), say(single, ASK)];
   const grey = [say(single, WEAK), say(single, WEAK)];
@@ -182,50 +180,25 @@ test('what is sent: the sure ones first, ten at the most and six thousand tokens
   assert.ok(rows[1].sentAt !== null && atMe === rows[1].id);
 });
 
-test("the day's caps: no call past thirty, none past two hundred thousand tokens; what is left becomes a rule to-do", async () => {
-  for (const [cap, tokens] of [
-    [30, 0],
-    [30, 200000],
-  ]) {
-    const { db, engine, calls, say, single, todos, candidates } = setup();
-    say(single, ASK);
-    db.prepare('INSERT INTO ai_jobs (kind, status, model, input_hash, items, input_tokens, output_tokens, took_ms, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
-      'extract',
-      'ok',
-      'glm-5.4',
-      `past-${cap}-${tokens}`,
-      1,
-      tokens,
-      0,
-      1,
-      NOW - 1000,
-    );
-    if (tokens === 0) {
-      const put = db.prepare('INSERT INTO ai_jobs (kind, status, model, input_hash, items, at) SELECT ?, ?, ?, ?, ?, ?');
-      for (let index = 0; index < 30; index += 1) put.run('extract', 'ok', 'glm-5.4', `old-${index}`, 1, NOW - 2000);
-    }
-    await engine.run();
-    assert.equal(calls.length, 0, 'nothing more is paid for today');
-    assert.equal(todos().length, 1);
-    assert.equal(todos()[0].tier, 'rule', 'what is left is a rule to-do');
-    assert.equal(todos()[0].title, ASK.slice(0, 40));
-    assert.equal(candidates()[0].decidedAt !== null, true);
-  }
-  // Grey candidates are not sent at all once the day is no longer quiet, and are not made into rule to-dos.
+test("no caps of a day (2026-12-28): thirty calls and two hundred thousand tokens already spent keep nothing back, and the grey ones are sent on a busy day too", async () => {
+  // Before 2026-12-28 the finding made no call past thirty calls or two hundred thousand tokens in a day, what was left became a rule to-do, and the grey ones were sent only while the day was quiet.
   const { db, engine, calls, say, single, todos, candidates } = setup();
-  say(single, WEAK);
-  const put = db.prepare('INSERT INTO ai_jobs (kind, status, model, input_hash, items, at) SELECT ?, ?, ?, ?, ?, ?');
-  for (let index = 0; index < 15; index += 1) put.run('extract', 'ok', 'glm-5.4', `busy-${index}`, 1, NOW - 2000);
+  const ask = say(single, ASK);
+  const grey = say(single, WEAK);
+  const put = db.prepare('INSERT INTO ai_jobs (kind, status, model, input_hash, items, input_tokens, output_tokens, took_ms, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  put.run('extract', 'ok', 'glm-5.4', 'past-tokens', 1, 200000, 0, 1, NOW - 1000);
+  for (let index = 0; index < 30; index += 1) put.run('extract', 'ok', 'glm-5.4', `old-${index}`, 1, 0, 0, 1, NOW - 2000);
   await engine.run();
-  assert.equal(calls.length, 0);
-  assert.equal(todos().length, 0);
-  assert.equal(candidates()[0].sentAt, null);
+  // The sure one, then the grey one.
+  assert.deepEqual(calls.map((call) => call.items.map((item) => item.id)), [[ask], [grey]]);
+  assert.ok(candidates().every((row) => row.sentAt !== null && row.todoId !== null), 'both were sent and made into to-dos');
+  assert.equal(todos().length, 2);
 });
 
-test("a probe of the day is not a call of the day: the caps look at the finding's calls alone", async () => {
+test("thirty probes of a day are no finding: the finding's calls are its own", async () => {
   const { db, engine, calls, say, single, jobs, todos } = setup();
   const put = db.prepare("INSERT INTO ai_jobs (kind, status, model, input_hash, items, input_tokens, output_tokens, took_ms, error, at, model_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-  // Thirty probes that cost nine thousand tokens each way: counted, they would be the day's thirty calls and far past its tokens.
+  // Thirty probes that cost nine thousand tokens each way: they are of their own kind, and are never the finding's calls.
   for (let index = 0; index < 30; index += 1) put.run('probe', 'ok', 'm', `probe-${index}`, 0, 9000, 9000, 1, '', NOW - 2000, 'm');
   put.run('probe', 'error', 'm', 'probe-failed', 0, 0, 0, 1, 'network', NOW - 1000, 'm');
   say(single, ASK);
@@ -329,30 +302,26 @@ test('the tiers: high, medium and low; low is not shown and is kept in the log',
   assert.equal(byMessage.size, 2);
 });
 
-test('the day caps hold inside a round too: what a round has already spent is counted before the next call', async () => {
-  // Each call is 150 tokens by the model of these tests, and the day allows 150: the second batch must not be paid for.
-  const { engine, calls, say, single, todos, jobs } = setup({ dailyTokenCap: 150, batchItems: 1 });
+test('nothing is counted against a cap inside a round (2026-12-28): the batch after a call is asked all the same', async () => {
+  // Each call is 150 tokens by the model of these tests; before 2026-12-28 a day allowing 150 made the second batch a rule to-do without a call.
+  const { engine, calls, say, single, todos, jobs } = setup({ batchItems: 1 });
   say(single, ASK);
   say(single, '请于明天17:00前提交整改报告');
   await engine.run();
-  assert.equal(calls.length, 1, 'the cap is reached by the first call');
-  assert.equal(jobs().length, 1);
-  assert.deepEqual(todos().map((row) => row.tier).sort(), ['high', 'rule'], 'the rest becomes a rule to-do at once');
-  // A call that fails still counts as a call of the day.
-  const failing = setup({ dailyCallCap: 1, batchItems: 1, answer: () => new LlmError('network', 'gone') });
+  assert.deepEqual([calls.length, jobs().length], [2, 2]);
+  assert.deepEqual(todos().map((row) => row.tier).sort(), ['high', 'high']);
+  // A call that fails does not keep the next batch from being asked: what failed is left for a later round, and one failure makes no rule to-do.
+  const failing = setup({ batchItems: 1, answer: () => new LlmError('network', 'gone') });
   const a = failing.say(failing.single, ASK);
   const b = failing.say(failing.single, '请于明天17:00前提交整改报告');
   await failing.engine.run();
-  assert.equal(failing.calls.length, 1, 'no call past the day\'s one, even when it failed');
-  assert.deepEqual(failing.todos().map((row) => row.tier), ['rule'], 'the one never sent becomes a rule to-do, as on any day the cap is spent');
-  // The one with the higher score was in the call that failed; the other was never sent.
-  assert.equal(failing.candidates().find((row) => row.id === a).errors, 0, 'the one never sent has not failed');
-  assert.equal(failing.candidates().find((row) => row.id === b).errors, 1);
-  // An answer that will not validate is asked for again only while the day still allows a call.
-  const invalid = setup({ dailyCallCap: 1, answer: () => 'not json' });
+  assert.equal(failing.calls.length, 2);
+  assert.deepEqual([failing.todos().length, failing.candidates().find((row) => row.id === a).errors, failing.candidates().find((row) => row.id === b).errors], [0, 1, 1]);
+  // An answer that will not validate is asked for again, three times at the most for one batch; then the batch is made by the rules.
+  const invalid = setup({ answer: () => 'not json' });
   const only = invalid.say(invalid.single, ASK);
   await invalid.engine.run();
-  assert.deepEqual([invalid.calls.length, invalid.jobs().length, invalid.todos().length], [1, 1, 0], 'no retry past the cap, and nothing is made of one bad answer');
+  assert.deepEqual([invalid.calls.length, invalid.jobs().length, invalid.todos().map((row) => row.tier)], [3, 3, ['rule']]);
   assert.equal(invalid.candidates()[0].id, only);
 });
 
@@ -770,17 +739,17 @@ test('a fingerprint dismissed while its model call is on its way is not filed wh
   assert.deepEqual([row.decidedAt !== null, row.todoId], [true, null]);
 });
 
-test('the day changes between batches: the next batch belongs to the new day, with a fresh allowance', async () => {
+test('the day changes between batches: the next batch belongs to the new day', async () => {
   const answer = (items) => {
     other.move(3 * 60 * 1000);
     return items.map((item) => ({ id: item.id, needs: true, title: `第 ${item.id} 号报表`, confidence: 0.95 }));
   };
-  const other = setup({ dailyCallCap: 1, batchItems: 1, answer });
+  const other = setup({ batchItems: 1, answer });
   other.say(other.single, ASK);
   other.say(other.single, '请于明天17:00前提交整改报告');
   other.move(new Date(2026, 11, 9, 23, 59).getTime() - NOW);
   await other.engine.run();
-  assert.deepEqual(other.jobs().map((job) => new Date(job.at).getDate()), [9, 10], 'one call yesterday, one today, and the new day has its own allowance');
+  assert.deepEqual(other.jobs().map((job) => new Date(job.at).getDate()), [9, 10], 'one call yesterday, one today');
   assert.equal(other.calls.length, 2);
   assert.deepEqual(other.todos().map((row) => row.tier).sort(), ['high', 'high']);
 });

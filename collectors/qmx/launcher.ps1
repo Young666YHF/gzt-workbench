@@ -9,7 +9,10 @@
       the client already runs on its own: nothing is started, and the status says so;
       otherwise the collector is started hidden, and the collector starts the client.
     -Status   prints the content of the status file, or "none".
-    -Pause    leaves the pause marker and stops the collector process, never the client.
+    -Pause    leaves the pause marker and ends the collector process, never the client: the collector sees
+              the marker, closes the client itself and ends; where it does not, it is stopped and the client
+              exits by itself once the pipe is gone. Either way the client keeps its login, and what the
+              instance left behind is ended (leftovers.ps1 next to this script).
     -Resume   renames the pause marker, then acts like a plain start.
     -Watchdog is given by the scheduled task that looks after the collector.
 .PARAMETER Config
@@ -33,7 +36,8 @@ $script:LauncherRoot = (Resolve-Path -LiteralPath (Join-Path $script:LauncherDir
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
 
 # Everything here that touches the system goes through this table: starting and stopping a
-# process, the process table, the Node lookup on PATH and the version resource of a file.
+# process, the process table, the Node lookup on PATH and the version resource of a file, the
+# short wait of a pause, and the ending of what an instance of the client left behind.
 # A test replaces the entries after loading this file; no cmdlet is ever shadowed by a function.
 $script:LauncherApi = @{
     StartProcess = {
@@ -57,7 +61,21 @@ $script:LauncherApi = @{
         param([string]$Path)
         (Get-Item -LiteralPath $Path).VersionInfo
     }
+    Wait = {
+        param([int]$Milliseconds)
+        Start-Sleep -Milliseconds $Milliseconds
+    }
+    EndLeftovers = {
+        param([int]$MainId, [string]$ClientExe)
+        $scriptFile = Join-Path $script:LauncherDir 'leftovers.ps1'
+        $shell = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+        $null = & $shell -NoProfile -ExecutionPolicy Bypass -File $scriptFile -MainPid $MainId -ClientExe $ClientExe 2>&1
+    }
 }
+
+# How long the collector is given at a pause to end by itself, and then how long the client is given to
+# exit once the collector is gone. On a real machine both take a few seconds.
+$script:pauseWaitSeconds = 40
 
 # The status file holds Chinese text. When the output is redirected, send it as UTF-8.
 try { if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = $script:Utf8 } } catch {}
@@ -163,6 +181,54 @@ function Get-ProcessByImage {
     return @(@(& $script:LauncherApi.ProcessesNamed $name) | Where-Object { Test-SameFile ([string](Get-ConfigValue $_ 'ExecutablePath' '')) $Image })
 }
 
+# Whether a process is the client itself. Its helpers (renderer, graphics, utility, crash handler) carry
+# --type=<part> in their command line, and one of them can outlive the client that made it: found on a machine where
+# three were left over from three earlier runs, days old, and the launcher took them for a client running on its own.
+# A command line that cannot be read is taken for the client itself: not starting the collector is better than
+# starting a second client.
+function Test-ClientMainProcess {
+    param($Process)
+    $line = [string](Get-ConfigValue $Process 'CommandLine' '')
+    if ([string]::IsNullOrEmpty($line)) { return $true }
+    return ($line -notmatch '(?:^|\s)--type=')
+}
+
+# Whether a process of the client's image is a worker of the client. The client runs parts of itself as plain workers
+# with its own program file: no --type= on the command line, and after the program file the script it runs, a word that
+# ends in .js (found on a real machine: six such processes below one main process). The main process has switches there,
+# or nothing.
+function Test-ClientWorker {
+    param($Process)
+    $line = [string](Get-ConfigValue $Process 'CommandLine' '')
+    if ([string]::IsNullOrEmpty($line)) { return $false }
+    $rest = $line.Trim()
+    if ($rest.StartsWith('"')) {
+        $end = $rest.IndexOf('"', 1)
+        if ($end -lt 0) { return $false }
+        $rest = $rest.Substring($end + 1)
+    } else {
+        $space = $rest.IndexOf(' ')
+        if ($space -lt 0) { return $false }
+        $rest = $rest.Substring($space + 1)
+    }
+    return ($rest -match '(?:^|\s)(?:"[^"]*\.js"|\S*\.js)(?=\s|$)')
+}
+
+# The processes that are the client itself; empty where only helpers of an earlier client are left.
+# A process of the image is the client itself when its command line has no --type=, when it is not a worker, and when
+# no process of the image is its parent: everything below a main process is a helper or a worker of that main process,
+# and a main process that is gone leaves its workers behind as if they were clients of their own.
+function Get-ClientMainProcesses {
+    param([string]$Image)
+    if ([string]::IsNullOrEmpty($Image)) { return @() }
+    $mine = @(Get-ProcessByImage -Image $Image)
+    $ids = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($one in $mine) { [void]$ids.Add([int](Get-ConfigValue $one 'ProcessId' 0)) }
+    return @($mine | Where-Object {
+        (Test-ClientMainProcess $_) -and (-not (Test-ClientWorker $_)) -and (-not ($ids.Contains([int](Get-ConfigValue $_ 'ParentProcessId' 0))))
+    })
+}
+
 # The Node processes that run this collector: the sidecar script is named in their command line by full path.
 function Get-CollectorProcess {
     param([string]$SidecarPath)
@@ -221,7 +287,9 @@ function Write-CollectorStatus {
         state = $State
         reason = (Get-ReasonText -Key $ReasonKey -Version $ClientVersion)
         clientVersion = $ClientVersion
-        at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+        # The date as the collector writes it too, whatever calendar the person's Windows shows (found in review on
+        # 2026-12-28: with the Buddhist calendar of th-TH this wrote the year 2569, which the installer read as a note from the future).
+        at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz', [Globalization.CultureInfo]::InvariantCulture)
     }
     $json = ConvertTo-Json -InputObject $record -Compress
     Write-JsonAtomically -Path (Join-Path $ArchiveDir 'collector-status.json') -Json ($json + [char]10)
@@ -279,14 +347,51 @@ function Invoke-Launcher {
     if ($Pause) {
         # The marker comes first: from this moment the watchdog leaves everything as it is.
         Write-TextFile -Path $pausedFile -Text ((Get-Date).ToString('o') + [char]10)
+        $collectors = @(Get-CollectorProcess -SidecarPath $sidecar)
+        # The client the collector started: its main process is the one the collector is the parent of.
+        $started = @()
+        if (-not [string]::IsNullOrWhiteSpace($clientExe)) {
+            foreach ($one in $collectors) {
+                $started += @(Get-ClientMainProcesses -Image $clientExe | Where-Object { [int](Get-ConfigValue $_ 'ParentProcessId' 0) -eq [int]$one.ProcessId })
+            }
+        }
+        if ($collectors.Count -gt 0) {
+            # The collector sees the marker, closes the client the way the client closes from its own menu, and ends.
+            # It is given time for that; where it is still there, it is stopped.
+            $deadline = (Get-Date).AddSeconds($script:pauseWaitSeconds)
+            while (@(Get-CollectorProcess -SidecarPath $sidecar).Count -gt 0 -and (Get-Date) -lt $deadline) { & $script:LauncherApi.Wait 500 }
+            foreach ($process in @(Get-CollectorProcess -SidecarPath $sidecar)) {
+                # Never the client itself. It closes on its own once the collector is gone, and keeps its login.
+                if (Test-SameFile ([string](Get-ConfigValue $process 'ExecutablePath' '')) $clientExe) { continue }
+                try {
+                    & $script:LauncherApi.StopProcess ([int]$process.ProcessId)
+                    Write-Host '[qmx] the collector did not end by itself and was stopped.'
+                } catch { Write-Host '[qmx] the collector process could not be stopped.' }
+            }
+            # A process that was ended is gone a moment later, not at once: it is given five seconds for that before
+            # what is still there is taken for a collector that goes on capturing (the pause did not hold, and the code
+            # (2) says so). Found in review on 2026-12-28.
+            $gone = (Get-Date).AddSeconds(5)
+            while (@(Get-CollectorProcess -SidecarPath $sidecar).Count -gt 0 -and (Get-Date) -lt $gone) { & $script:LauncherApi.Wait 500 }
+            if (@(Get-CollectorProcess -SidecarPath $sidecar).Count -gt 0) {
+                Write-Host '[qmx] the collector is still running: the capture is not paused.'
+                return 2
+            }
+            if ($started.Count -gt 0) {
+                # The client exits by itself once the collector is gone. It is given time for that.
+                $deadline = (Get-Date).AddSeconds($script:pauseWaitSeconds)
+                while (@(Get-ClientMainProcesses -Image $clientExe).Count -gt 0 -and (Get-Date) -lt $deadline) { & $script:LauncherApi.Wait 500 }
+                # What the instance left behind (a crash handler and renderers were found days old on a real machine).
+                foreach ($one in $started) { & $script:LauncherApi.EndLeftovers ([int](Get-ConfigValue $one 'ProcessId' 0)) $clientExe }
+            }
+        }
         Write-CollectorStatus -ArchiveDir $archiveDir -State 'paused' -ClientVersion (Get-ClientFileVersion -Path $clientExe)
-        foreach ($process in @(Get-CollectorProcess -SidecarPath $sidecar)) {
-            # Never the client itself. It closes on its own once the collector is gone, and keeps its login.
-            if (Test-SameFile ([string](Get-ConfigValue $process 'ExecutablePath' '')) $clientExe) { continue }
-            try {
-                & $script:LauncherApi.StopProcess ([int]$process.ProcessId)
-                Write-Host '[qmx] the collector was stopped.'
-            } catch { Write-Host '[qmx] the collector process could not be stopped.' }
+        # The client the collector started may still be open: it did not close by itself, or the machine is slow. The
+        # capture is paused all the same (the collector is gone and the marker is there); the code (3) and the line say
+        # that its window is still there, so that nobody is told it closed.
+        if ($started.Count -gt 0 -and @(Get-ClientMainProcesses -Image $clientExe).Count -gt 0) {
+            Write-Host '[qmx] capture is paused, but the client window is still open: it did not close by itself.'
+            return 3
         }
         Write-Host '[qmx] capture is paused.'
         return 0
@@ -304,7 +409,7 @@ function Invoke-Launcher {
         return 1
     }
     if (@(Get-CollectorProcess -SidecarPath $sidecar).Count -gt 0) { return 0 }   # already managed: the collector writes the status itself
-    $clientRunning = @(Get-ProcessByImage -Image $clientExe).Count -gt 0
+    $clientRunning = @(Get-ClientMainProcesses -Image $clientExe).Count -gt 0
     $paused = Test-Path -LiteralPath $pausedFile -PathType Leaf
     $version = Get-ClientFileVersion -Path $clientExe
 

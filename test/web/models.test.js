@@ -43,13 +43,14 @@ test('the whole in words, by how many models would be asked', () => {
   assert.equal(usageWords('ok', null), '可以用', 'the list is not read yet');
   assert.equal(usageWords('no key', 0), '没有可用的模型，只剩规则那一层');
   assert.equal(usageWords('off', null), '整体已关闭，只剩规则那一层');
-  assert.equal(usageWords('over the cap', null), '今天的额度用完了，剩下的走规则待办');
 });
 
 test('how long a model is waited for and how much it may answer: two phrases, each kept whole on a line; and the two ways of asking it may be asked', () => {
   // A line ends between phrases and never inside one (seen on the phone's width: “最 / 多等 5 秒”): the page keeps each whole.
   assert.deepEqual(sizePhrases({ timeoutMs: 30000, maxTokens: 2048 }), ['最多等 30 秒', '最多答 2048 个 token']);
   assert.deepEqual(sizePhrases({ timeoutMs: 1500, maxTokens: 1024 }), ['最多等 1.5 秒', '最多答 1024 个 token']);
+  // Where no limit is set on the model (2026-12-28), the second phrase says so and keeps its place in the line.
+  assert.deepEqual(sizePhrases({ timeoutMs: 30000, maxTokens: null }), ['最多等 30 秒', '回答长短不限']);
   const kept = (phrase) => phrase.replaceAll(' ', '\u00a0');
   assert.match(read('pages/system/ModelsSection.tsx'), /<span className="whitespace-nowrap">\{phrase\}<\/span>/);
   assert.deepEqual(MODEL_STYLES.map((one) => [one.value, one.label]), [['anthropic', kept('Anthropic 方式')], ['openai', kept('OpenAI 方式')]], 'the two the workbench knows how to ask');

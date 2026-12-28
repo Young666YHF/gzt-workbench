@@ -259,6 +259,51 @@ test('start: the script connects with the per-start credential and reports the l
   assert.equal(diagnostics.includes('c1'), false, 'a conversation id reached the diagnostics');
 });
 
+test('who the user is: the account store of a real client keeps the user under loginUser, and is empty until the page is ready', () => {
+  const f = loadAgent();
+  same(f.api.resolveOwnId({ accountStore: { loginUser: { id: SELF, userId: SELF } } }), SELF);
+  same(f.api.resolveOwnId({ accountStore: { loginUser: { user: { id: SELF } } } }), SELF);
+  same(f.api.resolveOwnId({ accountStore: { loginUser: {} } }), null);
+  // The names written from the other program are still read.
+  same(f.api.resolveOwnId({ accountStore: { loginUserInfo: { userId: SELF } } }), SELF);
+  same(f.api.resolveOwnId({ accountStore: { userInfo: { id: SELF } } }), SELF);
+  // And the configuration of the main process comes first.
+  same(f.api.resolveOwnId({ loginConfig: '{"id":"config"}', accountStore: { loginUser: { id: SELF } } }), 'config');
+});
+
+test('start: the account comes some seconds after the page; until it is known the script asks again, and then stops asking', async () => {
+  // Seen on a real client on 2026-12-25: the account store existed two seconds after the page came up and was
+  // empty; by the thirtieth second it held the user.
+  const accountState = {};
+  const app = { __vue_app__: { config: { globalProperties: { $pinia: { _s: new Map([['account-store', { $state: accountState }]]) } } } } };
+  let receive;
+  const lib = webpackFixture({ IMListenerManager: { onReceiveMessage(cb) { receive = cb; }, onSendMessage(cb) {} } });
+  const f = loadAgent({ webpackChunkzdxlz_app: lib.chunkArray, document: { title: 'fixture page title', querySelector: () => app }, configCtx: { async get() { return null; } } }, { startup: true });
+  f.socket.onopen();
+  await tick();
+  assert.equal(f.posted.find((m) => m.type === 'hello').myUserId, null, 'the account was known before the store held it');
+  const asks = () => f.timers.filter((timer) => timer.ms === 2000);
+  assert.equal(asks().length, 1, 'the account is not asked for again');
+  asks()[0].fn();
+  await tick();
+  assert.equal(f.posted.some((m) => m.myUserId), false, 'an empty store gave an account');
+  assert.equal(asks().length, 2, 'the account is not asked for a second time');
+  // The client fills the store.
+  accountState.loginUser = { id: SELF, userId: SELF };
+  asks()[1].fn();
+  await tick();
+  const known = f.posted.filter((m) => m.myUserId === SELF);
+  same(known.map((m) => m.type), ['hello']);
+  assert.equal(f.posted.some((m) => m.type === 'dbg' && m.msg === 'the account of this computer is known now'), true, 'the log cannot say how it went');
+  assert.equal(asks().length, 2, 'the account is still asked for although it is known');
+  // Known now: a message that arrives is handed over.
+  f.timers.find((timer) => timer.ms === 1500).fn();
+  await tick();
+  receive({ targetId: 'c1', conversationType: 1, objectName: 'LZ:TextMsg', contentText: 'fixture text', messageUId: 'S1' });
+  assert.equal(messages(f.posted).length, 1);
+  assert.equal(JSON.stringify(f.posted.filter((m) => m.type === 'dbg')).includes(SELF), false, 'the account reached the diagnostics');
+});
+
 test('start: a window without the engine bridge gets no script at all', () => {
   for (const f of [loadAgent({}, { startup: true, noBridge: true }), loadAgent({ __ContextBridge__: {} }, { startup: true })]) {
     assert.equal(f.sockets.length, 0);

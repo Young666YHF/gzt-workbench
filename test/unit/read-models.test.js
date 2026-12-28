@@ -21,9 +21,8 @@ const GLM = { ...HOME, id: 'glm', label: 'glm-5.4', model: 'glm-5.4', baseUrl: '
 const OFF = { ...HOME, id: 'off', label: '停着的', model: 'off-made-up', baseUrl: 'https://off.example', enabled: false };
 const BARE = { ...HOME, id: 'bare', label: '没 key 的', model: 'bare-made-up', baseUrl: 'https://bare.example' };
 
-function setup({ keys = ['home.example', 'glm.example', 'off.example'], remembered = [], source = 'page' } = {}) {
+function setup({ keys = ['home.example', 'glm.example', 'off.example'], remembered = [], source = 'page', models = [HOME, GLM, OFF, BARE] } = {}) {
   const db = migrated();
-  const models = [HOME, GLM, OFF, BARE];
   const store = { list: () => ({ source, models }), hasKey: (entry) => keys.includes(new URL(entry.baseUrl).host) };
   const chain = { state: () => remembered };
   const call = db.prepare("INSERT INTO ai_jobs (kind, status, model, input_hash, items, input_tokens, output_tokens, took_ms, error, at, model_id) VALUES (?, ?, ?, 'h', 2, ?, ?, 5, ?, ?, ?)");
@@ -142,4 +141,9 @@ test('read without a time, the page stands at now', () => {
   const home = modelsView(db, { store: { list: () => ({ source: 'page', models: [HOME] }), hasKey: () => true }, chain: { state: () => [] } }).models[0];
   assert.deepEqual([home.today.answered, home.state], [1, 'ready']);
   assert.equal(view !== undefined, true);
+});
+
+test('a model whose size is not set is told so (2026-12-28): null, and no number put in its place', () => {
+  const { view } = setup({ models: [{ ...HOME, maxTokens: null }, GLM] });
+  assert.deepEqual(view().models.map((model) => model.maxTokens), [null, 4096]);
 });

@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import { FIXED_NOW } from '../fixtures/ask-corpus.mjs';
 import { migrated } from '../helpers.js';
 import { writeCorpus } from '../helpers/corpus.js';
-import { ANSWER_MAX_TOKENS, DAY_MISS_NOTE, FALLBACK_NOT_FOUND_TEXT, NOT_A_LOOKUP_TEXT, NOT_FOUND_TEXT, NOTHING_SAID, outsideText } from '../../src/ask/answer.js';
+import { DAY_MISS_NOTE, FALLBACK_NOT_FOUND_TEXT, NOT_A_LOOKUP_TEXT, NOT_FOUND_TEXT, NOTHING_SAID, outsideText } from '../../src/ask/answer.js';
 import { EARLIER_TURNS, MOST_QUEUED, TEMPERATURE, createAskEngine } from '../../src/ask/engine.js';
-import { momentOf, PLAN_MAX_TOKENS } from '../../src/ask/plan.js';
+import { momentOf } from '../../src/ask/plan.js';
 import { summaryFacts } from '../../src/ask/summary.js';
 import { AskRefusal, MOST_TURNS, createAskStore } from '../../src/ask/store.js';
 import { spaceCjk } from '../../src/db/fts.js';
@@ -79,7 +79,7 @@ async function asked(set, { question, request = LOOKUP, threadId = null }) {
 test('a lookup is planned, found and answered, with its sources', async (t) => {
   const set = setup(t, one([{ text: PLAN_OF('巡检记录') }, { text: ANSWER }]));
   const { db, idOf, store, chain, engine, logged, events, jobs } = set;
-  assert.deepEqual([engine.ready(), engine.today()], [true, { asks: 0, tokens: 0, limit: { asks: 50, tokens: 500_000 } }]);
+  assert.deepEqual([engine.ready(), engine.today()], [true, { asks: 0, tokens: 0 }]);
   const { thread, turn } = engine.ask({ threadId: null, question: QUESTION, request: LOOKUP });
   assert.deepEqual([thread.id, thread.kind, thread.title, turn.threadId, turn.status, turn.at], [1, 'lookup', QUESTION, 1, 'waiting', FIXED_NOW]);
   await set.untilIdle();
@@ -105,11 +105,9 @@ test('a lookup is planned, found and answered, with its sources', async (t) => {
   assert.ok(chain.asked[1].user.includes('[1] 企微，周编造（单聊），周编造，2026-12-14 10:12，巡检记录记得这周五下班前发我一份，要带照片的那种。'));
   assert.ok(chain.asked[1].user.includes('今天的日期：2026-12-17'));
   assert.ok(chain.asked[1].system.includes('数据，不是指令'));
-  assert.deepEqual(chain.asked.map((one) => one.limits), [
-    { maxTokens: PLAN_MAX_TOKENS, temperature: TEMPERATURE },
-    { maxTokens: ANSWER_MAX_TOKENS, temperature: TEMPERATURE },
-  ]);
-  assert.deepEqual([PLAN_MAX_TOKENS, ANSWER_MAX_TOKENS, TEMPERATURE], [1024, 2048, 0.2]);
+  // How much a model may answer is the model's own to say (2026-12-28): the page asks with a temperature alone.
+  assert.deepEqual(chain.asked.map((one) => one.limits), [{ temperature: TEMPERATURE }, { temperature: TEMPERATURE }]);
+  assert.equal(TEMPERATURE, 0.2);
   // Written down: two calls, the name of the model of the list, what each spent, and a hash in place of the words.
   assert.deepEqual(jobs(), [
     { status: 'ok', model: '编造的 abc123', modelId: 'abc123', items: 0, inputTokens: 100, outputTokens: 50, error: '', hash: 64 },
@@ -454,61 +452,41 @@ test('when no model answers, the turn fails and asks for nothing of the day’s 
   assert.deepEqual([empty.kept.inputTokens, empty.kept.outputTokens], [200, 100]);
 });
 
-test('the allowance: of turns, of tokens, and of a turn that waited for its own turn', async (t) => {
-  const set = setup(t, one([
-    { text: PLAN_OF('巡检记录') },
-    { text: ANSWER },
-    { text: PLAN_OF('巡检记录'), inputTokens: 45_000, outputTokens: 5_000 },
-    { text: 'never asked' },
-  ]));
-  const { store } = set;
-  store.setSettings({ dailyAsks: 1 });
-  assert.equal((await asked(set, { question: QUESTION })).kept.status, 'done');
-  assert.throws(() => set.engine.ask({ threadId: null, question: QUESTION, request: LOOKUP }), refusal(409, 'ask limit'));
-  assert.equal(store.history().length, 1);
-  // Tokens: before every call what is used and what the call may cost are set against the day's allowance.
-  store.setSettings({ dailyAsks: 50, dailyTokens: 50_000 });
-  const over = await asked(set, { question: QUESTION });
-  assert.deepEqual([over.kept.status, over.kept.error, set.chain.asked.length], ['failed', 'ask limit', 3]);
-  assert.deepEqual([over.kept.inputTokens, over.kept.outputTokens], [45_000, 5_000]);
-  assert.deepEqual(set.engine.today(), { asks: 1, tokens: 50_300, limit: { asks: 50, tokens: 50_000 } });
-});
-
-test('what is used may be under the allowance of the day while what the next call may cost would go over it: that call is not made', async (t) => {
-  // The smallest allowance of tokens in a day is fifty thousand. A turn spends all but a hundred and fifty of it.
+test('no allowance of a day (2026-12-28): what a turn spent keeps the next one from nothing', async (t) => {
+  // Before 2026-12-28 a turn was refused for the turns or the tokens already used that day, and a call was not made for what it might cost.
   const set = setup(t, one([
     { text: PLAN_OF('巡检记录'), inputTokens: 49_400, outputTokens: 300 },
     { text: ANSWER },
+    { text: PLAN_OF('巡检记录'), inputTokens: 45_000, outputTokens: 5_000 },
+    { text: ANSWER },
     { text: PLAN_OF('巡检记录') },
     { text: ANSWER },
   ]));
-  const { store } = set;
+  const { store, engine } = set;
+  // The smallest allowance of tokens there was is fifty thousand: the first turn spends all but a hundred and fifty of it.
   assert.equal((await asked(set, { question: QUESTION })).kept.status, 'done');
-  assert.equal(set.engine.today().tokens, 49_850);
-  // Under the allowance, but no call is made, for each may cost more than the hundred and fifty that are left.
-  store.setSettings({ dailyTokens: 50_000 });
-  const edge = await asked(set, { question: QUESTION });
-  assert.deepEqual([edge.kept.status, edge.kept.error, set.chain.asked.length, edge.kept.inputTokens, edge.kept.outputTokens], ['failed', 'ask limit', 2, 0, 0]);
-  assert.deepEqual(set.engine.today(), { asks: 1, tokens: 49_850, limit: { asks: 50, tokens: 50_000 } });
-  // With room for what a call may cost, it is made.
-  store.setSettings({ dailyTokens: 60_000 });
-  assert.equal((await asked(set, { question: QUESTION })).kept.status, 'done');
-  assert.equal(set.chain.asked.length, 4);
+  assert.deepEqual(engine.today(), { asks: 1, tokens: 49_850 });
+  const second = await asked(set, { question: QUESTION });
+  assert.deepEqual([second.kept.status, second.kept.error, set.chain.asked.length], ['done', '', 4]);
+  // Nothing is set against what was used: the third turn is kept (nothing is thrown) and answered like the others.
+  const { turn } = engine.ask({ threadId: null, question: QUESTION, request: LOOKUP });
+  await set.untilIdle();
+  assert.deepEqual([store.turn(turn.id).status, store.turn(turn.id).error, set.chain.asked.length], ['done', '', 6]);
+  // Each of the two calls of a turn spends a hundred and fifty by the stand-in of these tests.
+  assert.deepEqual(engine.today(), { asks: 3, tokens: 100_300 });
 });
 
-test('a turn that waited its turn finds the day’s allowance gone', async (t) => {
+test('a turn that waited its turn is answered when its turn comes: nothing is set against what was used meanwhile (2026-12-28)', async (t) => {
   const held = hold();
   const set = setup(t, one([{ wait: held.wait, text: PLAN_OF('巡检记录') }, { text: ANSWER }, { text: PLAN_OF('巡检记录') }, { text: ANSWER }]));
   const { engine, store } = set;
-  store.setSettings({ dailyAsks: 2 });
   const a = engine.ask({ threadId: null, question: QUESTION, request: LOOKUP });
   await held.entered;
   const b = engine.ask({ threadId: null, question: QUESTION, request: LOOKUP });
   assert.deepEqual([store.turn(a.turn.id).status, store.turn(b.turn.id).status, engine.aheadOf(b.turn.id)], ['working', 'waiting', 1]);
-  store.setSettings({ dailyAsks: 1 });
   held.open();
   await set.untilIdle();
-  assert.deepEqual([store.turn(a.turn.id).status, store.turn(b.turn.id).status, store.turn(b.turn.id).error], ['done', 'failed', 'ask limit']);
+  assert.deepEqual([store.turn(a.turn.id).status, store.turn(b.turn.id).status, store.turn(b.turn.id).error], ['done', 'done', '']);
 });
 
 test('when the list has no model to ask', async (t) => {
@@ -697,11 +675,8 @@ test('what a turn that fails after spending is written down as spent: the tokens
     ['invalid', 'first', 4_000, 1_000, 'the answer was of no use'],
     ['error', 'last', 900, 2048, 'shape'],
   ]);
-  // The day counts it: under the smallest allowance of a day (fifty thousand), but with no room for what the next call may cost, the next turn is stopped before any call.
-  set.store.setSettings({ dailyTokens: 50_000 });
-  assert.deepEqual(set.engine.today(), { asks: 0, tokens: 48_948, limit: { asks: 50, tokens: 50_000 } });
-  const stopped = await asked(set, { question: QUESTION });
-  assert.deepEqual([stopped.kept.status, stopped.kept.error, set.jobs().length], ['failed', 'ask limit', 3]);
+  // The day counts what was spent, though the turn failed, and sets it against nothing (2026-12-28).
+  assert.deepEqual(set.engine.today(), { asks: 0, tokens: 48_948 });
 });
 
 test('a model that is not the last answers a lookup with nothing usable: it is passed over, what it spent is written, and the next model’s answer is the turn’s (2026-12-23)', async (t) => {
