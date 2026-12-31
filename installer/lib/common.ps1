@@ -504,19 +504,22 @@ function Get-OwnCollectorProcess {
 }
 
 # Whether a process the system names is the collector of the chat client's channel (the step qmx) running from this
-# root: node.exe whose command line names this root's collectors\qmx\collector\sidecar.js by its full path.
-# The installer never ends it: the collector's own launcher closes it, and with it the client it started.
+# root: python.exe or pythonw.exe that is this root's own (under runtime\python), named with this root's sync script.
 function Test-IsOwnQmxCollector {
     param($Process)
     if ($null -eq $Process -or $Process -is [array]) { return $false }
-    if ([string]$Process.Name -ine 'node.exe') { return $false }
-    $sidecar = Join-Path $script:Root 'collectors\qmx\collector\sidecar.js'
+    $name = [string]$Process.Name
+    if ($name -ine 'python.exe' -and $name -ine 'pythonw.exe') { return $false }
+    $python = Join-Path $script:Root 'runtime\python'
+    $scriptPath = Join-Path $script:Root 'collectors\qmx\archiver\sync.py'
     $line = [string]$Process.CommandLine
-    return ($line -ne '' -and $line.IndexOf($sidecar, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    $exe = [string]$Process.ExecutablePath
+    if ($line -eq '' -or $line.IndexOf($scriptPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+    return ($exe.StartsWith($python, [StringComparison]::OrdinalIgnoreCase) -or ($line.IndexOf($python, [StringComparison]::OrdinalIgnoreCase) -ge 0))
 }
 
 function Get-OwnQmxCollectorProcess {
-    $listed = @(Get-ProcessesNamed @('node.exe'))
+    $listed = @(Get-ProcessesNamed @('python.exe', 'pythonw.exe'))
     return @($listed | Where-Object { Test-IsOwnQmxCollector $_ })
 }
 
@@ -532,7 +535,7 @@ function Stop-ProcessList {
         $id = [int]$one.ProcessId
         $name = [string]$one.Name
         $own = $false
-        foreach ($now in @(Get-ProcessById -Id $id -Names @($name))) { if ((Test-IsOwnWorkbench $now) -or (Test-IsOwnCollector $now)) { $own = $true } }
+        foreach ($now in @(Get-ProcessById -Id $id -Names @($name))) { if ((Test-IsOwnWorkbench $now) -or (Test-IsOwnCollector $now) -or (Test-IsOwnQmxCollector $now)) { $own = $true } }
         if (-not $own) { continue }
         End-Process -ProcessId $id -Name $name
     }
@@ -548,6 +551,10 @@ function Stop-Workbench {
 }
 function Stop-Collector {
     $mine = @(Get-OwnCollectorProcess | Where-Object { Test-IsOwnCollector $_ })
+    return (Stop-ProcessList $mine)
+}
+function Stop-QmxCollector {
+    $mine = @(Get-OwnQmxCollectorProcess | Where-Object { Test-IsOwnQmxCollector $_ })
     return (Stop-ProcessList $mine)
 }
 

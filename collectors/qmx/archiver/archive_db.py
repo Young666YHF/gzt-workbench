@@ -53,18 +53,25 @@ OBJECT_NAME_TYPE_MAP = {
     "RC:ReferenceMsg": "reference",
     "LZ:CardNotifyMsg": "card",
     "LZ:RobotMsg": "robot",
+    "LZ:RobotChatMsg": "robot",
     "RC:RcCmd": "revoked",
+    "RC:RcNtf": "revoked",
     "RC:SRSMsg": "system",
     "LZ:GroupSysMsg": "system",
     "LZ:GroupSysNoneMsg": "system",
     "LZ:GroupNoticeMsg": "system",
+    "LZ:GroupLocalNoticeMsg": "system",
     "LZ:GroupInviteMsg": "system",
     "LZ:GroupConcernedUpdateNty": "system",
     "CT:MessageBlockMsg": "system",
     "LZ:MessageBlockMsg": "system",
+    "LZ:WorkAppNotifyMsg": "system",
     "LZ:FrdApplyMsg": "system",
     "LZ:LocationMsg": "location",
     "LZ:SolitaireEditMsg": "text",
+    "LZ:SolitaireMsg": "text",
+    "LZ:CombineMsg": "text",
+    "LZ:MarkdownMsg": "text",
 }
 
 SCHEMA_SQL = """
@@ -628,12 +635,18 @@ def upsert_message(con, rec, my_user_id=""):
     new_sent_time_ms = existing["sent_time_ms"] if existing["sent_time_ms"] > 0 else sent_time_ms
     new_sent_time_iso = existing["sent_time_iso"] or sent_time_iso
     new_is_self = max(existing["is_self"], is_self)
-    new_object_name = existing["object_name"] or object_name
-    new_msg_type = existing["msg_type"]
-    if (not new_msg_type or new_msg_type == "other") and msg_type and msg_type != "other":
-        new_msg_type = msg_type
-    if msg_type == "doc":
-        new_msg_type = "doc"
+    is_recalled = (msg_type == "revoked") or (object_name in ("RC:RcNtf", "RC:RcCmd"))
+    if is_recalled:
+        new_object_name = object_name or "RC:RcNtf"
+        new_msg_type = "revoked"
+        new_text = ""
+    else:
+        new_object_name = existing["object_name"] or object_name
+        new_msg_type = existing["msg_type"]
+        if (not new_msg_type or new_msg_type == "other") and msg_type and msg_type != "other":
+            new_msg_type = msg_type
+        if msg_type == "doc":
+            new_msg_type = "doc"
     new_at_me = max(existing["at_me"], at_me)
     new_at_all = max(existing["at_all"], at_all)
     new_quote = existing["quote_text"] or quote_text

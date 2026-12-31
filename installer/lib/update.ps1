@@ -5,12 +5,10 @@
 #   2. the new list is read from GitHub's own two addresses, and nowhere else
 #   3. its version is compared with the installed one: equal or older, and nothing is done
 #   4. the zip is fetched and told by its hash, unzipped into update-<stamp>\new, and looked at
-#   5. which tasks were enabled is written down, they are disabled, the workbench is stopped, and the capture of the
-#      chat client's channel is paused where it ran (the collector ends and closes the client)
+#   5. which tasks were enabled is written down, they are disabled, and the workbench and collectors are stopped
 #   6. the tree is changed over (kept folders stay; collectors are changed over one level down)
 #   7. the new list takes the place of the old one; runtime, deps and build run as the steps do
-#   8. the tasks that were enabled are enabled again, the workbench is started if it ran, and the capture of the
-#      chat client's channel is started again if it ran
+#   8. the tasks that were enabled are enabled again, and the workbench is started if it ran
 # From 5 on, whatever fails is put back as it was (in the reverse order of the moves), and the answer says so. A run
 # that is cut short leaves its folder behind with moved.txt and no word that it ended: the next update puts that one
 # back first, and check and doctor say it is there.
@@ -19,7 +17,7 @@
 
 # What an update leaves where it is, at the root of the install.
 $script:keptAtRoot = @('.gzt-setup', 'config', 'data', 'logs', 'runtime', 'secrets', 'node_modules', 'collectors')
-# What it leaves inside each collector's folder: the archive, the logs, the credentials.
+# What it leaves inside each collector's folder: the archive, the logs, and any existing config/tap folder.
 $script:keptInCollector = @{ wecom = @('archive', 'logs'); qmx = @('archive', 'config.json', 'tap', 'logs') }
 
 # The folders of updates that were cut short: one that began to move files (it has moved.txt) and neither finished
@@ -73,8 +71,7 @@ function Undo-Moves {
     }
 }
 
-# The tasks an update disables before the tree is changed and enables again after it: the workbench's, the WeCom collector's,
-# and the two of the chat client's channel.
+# The tasks an update disables before the tree is changed and enables again after it (including legacy qmxWatchdog if present).
 $script:updateTasks = @('workbench', 'wecom', 'qmxArchive', 'qmxWatchdog')
 
 # Changes a folder over to what the new version has in it. Every entry of `Incoming` takes the place of the entry of
@@ -105,9 +102,7 @@ function Switch-Children {
 }
 
 # Changes collectors\ over, one level further down: for wecom and qmx only what is not the collector's own data is
-# moved aside, before the new version's files come in. A collector of another name is changed over whole, and a
-# folder of another name that the new version does not have is left where it is (it may hold data); a file directly
-# under collectors\ that the new version dropped is moved aside.
+# moved aside, before the new version's files come in.
 function Switch-Collectors {
     param(
         [Parameter(Mandatory = $true)][string]$Place,
@@ -123,7 +118,6 @@ function Switch-Collectors {
         if ($merged) {
             $keep = @($script:keptInCollector[$entry.Name])
             Make-Folder $target
-            # Every other child of the collector's folder is moved aside before the new ones come in.
             foreach ($child in @(Get-ChildItem -LiteralPath $target -Force)) {
                 if ($keep -contains $child.Name) { continue }
                 Move-Recorded -Record $Record -From $child.FullName -To (Join-Path $Old ($entry.Name + '\' + $child.Name))
@@ -143,7 +137,6 @@ function Switch-Collectors {
 
 # ---------------------------------------------------------------- the list on GitHub
 
-# The repository the list was fetched from, as owner/name; nothing where the address is not GitHub's.
 function Get-RepoName {
     param([Parameter(Mandatory = $true)][string]$Address)
     $found = [regex]::Match($Address, '^https://github\.com/([^/]+)/([^/]+)/', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -151,8 +144,6 @@ function Get-RepoName {
     return ($found.Groups[1].Value + '/' + $found.Groups[2].Value)
 }
 
-# The list as GitHub has it now, from raw.githubusercontent.com, and where that fails from api.github.com. No other
-# address is asked. Answers @{ Ok; Text; Detail }.
 function Get-NewList {
     param([Parameter(Mandatory = $true)][string]$Repo)
     $slot = Join-Path $script:Root '.gzt-setup\fetched-list.md'
@@ -178,14 +169,13 @@ function Get-NewList {
 
 # ---------------------------------------------------------------- the step
 
-# What was put aside so that it can be put back, written down before the first move.
 function Save-UpdatePlan {
     param([Parameter(Mandatory = $true)][string]$Folder, [Parameter(Mandatory = $true)]$Plan)
     Put-JsonFile -Path (Join-Path $Folder 'plan.json') -Value $Plan
 }
 function Read-UpdatePlan {
     param([Parameter(Mandatory = $true)][string]$Folder)
-    $plan = @{ enabled = @{}; ran = $false; qmxRan = $false; oldVersion = '' }
+    $plan = @{ enabled = @{}; ran = $false; oldVersion = '' }
     foreach ($which in $script:updateTasks) { $plan.enabled[$which] = $false }
     $read = Read-JsonFile (Join-Path $Folder 'plan.json')
     if ($null -eq $read) { return $plan }
@@ -194,12 +184,10 @@ function Read-UpdatePlan {
         if ((Get-Field $enabled $which) -eq $true) { $plan.enabled[$which] = $true }
     }
     if ((Get-Field $read 'ran') -eq $true) { $plan.ran = $true }
-    if ((Get-Field $read 'qmxRan') -eq $true) { $plan.qmxRan = $true }
     $plan.oldVersion = [string](Get-Field $read 'oldVersion')
     return $plan
 }
 
-# Puts an update that was cut short back as it was, as far as what was written down says.
 function Undo-Update {
     param([Parameter(Mandatory = $true)][string]$Folder)
     $record = Join-Path $Folder 'moved.txt'
@@ -210,16 +198,9 @@ function Undo-Update {
         $name = Get-TaskName $which
         if ($plan.enabled[$which] -and (Get-TaskState $name) -eq 'disabled') { Enable-Task $name }
     }
-    # The workbench that ran before the update was cut short is running again, as at the end of one that failed.
     if ($plan.ran) {
         $notHealthy = Start-Workbench
         if ($null -ne $notHealthy) { Say (Msg 'update.not.started' $notHealthy.Message) }
-    }
-    # And the capture of the chat client's channel is started again where it ran before and does not run now. Where the
-    # pause before the change-over never came to anything it still runs, and it is left alone.
-    if ($plan.qmxRan) {
-        if (@(Get-OwnQmxCollectorProcess).Count -eq 0) { $null = Resume-QmxAfterUpdate }
-        else { $null = Undo-QmxPauseLeft }
     }
     Put-TextFile -Path (Join-Path $Folder 'rolled-back.txt') -Text (Get-TimeText)
 }
@@ -232,7 +213,6 @@ function Get-InstalledVersion {
 
 function Invoke-StepUpdate {
     $root = $script:Root
-    # An update that was cut short is put back first.
     foreach ($left in @(Get-UnfinishedUpdates)) {
         Say (Msg 'update.resuming' (Split-Path -Leaf $left))
         Undo-Update -Folder $left
@@ -252,7 +232,6 @@ function Invoke-StepUpdate {
     $fetched = Get-NewList -Repo $repo
     if (-not $fetched.Ok) { return (Fail (Msg 'update.no.github' $repo (Hide-Private $fetched.Detail))) }
     try {
-        # Read from a file, as the installer always reads it.
         $slot = Join-Path $root '.gzt-setup\RELEASES.new.md'
         Put-TextFile -Path $slot -Text $fetched.Text
         $new = Read-Manifest -Path $slot
@@ -295,8 +274,7 @@ function Invoke-StepUpdate {
         return (Fail (Msg 'update.zip.not.version' $label $wanted))
     }
 
-    # 5. What would start the workbench again is disabled, and what runs is stopped. What was so is written down
-    #    first (the plan of this update), and the record of moves is begun empty.
+    # 5. Disable recurring tasks and stop own processes before swapping files.
     $enabled = @{}
     $states = @{}
     foreach ($which in $script:updateTasks) {
@@ -308,35 +286,27 @@ function Invoke-StepUpdate {
         $enabled[$which] = ($states[$which] -ne 'absent' -and $states[$which] -ne 'disabled')
     }
     $ran = @(@(Get-OwnWorkbenchProcess) | Where-Object { $null -ne $_ }).Count -gt 0
-    $qmxRan = @(Get-OwnQmxCollectorProcess).Count -gt 0
-    Save-UpdatePlan -Folder $work -Plan @{ enabled = $enabled; ran = $ran; qmxRan = $qmxRan; oldVersion = $installed }
+    Save-UpdatePlan -Folder $work -Plan @{ enabled = $enabled; ran = $ran; oldVersion = $installed }
 
-    # From step 5 on, whatever fails is put back.
-    $putBack = @{ record = $record; work = $work; enabled = $enabled; ran = $ran; qmxRan = $qmxRan; installed = $installed; ranDeps = $false; ranRuntime = $false }
+    $putBack = @{ record = $record; work = $work; enabled = $enabled; ran = $ran; installed = $installed; ranDeps = $false; ranRuntime = $false }
     Put-TextFile -Path $record -Text ''
     $answer = $null
-    $notResumed = ''
     try {
         foreach ($which in $script:updateTasks) {
             if ($states[$which] -ne 'absent') { Disable-Task (Get-TaskName $which) }
         }
         if ($ran) { $null = Stop-Workbench }
-        # The collector of the chat client's channel runs code that is about to be changed over, and so does the client's page:
-        # it is paused first. The collector ends and closes the client, which keeps its login, and is started again below.
-        if ($qmxRan) {
-            $paused = Pause-QmxCapture
-            if ($null -ne $paused) { throw (New-Object System.Exception($paused.Message)) }
-        }
+        $null = Stop-Collector
+        $null = Stop-QmxCollector
+
         # 6. The tree is changed over.
         Switch-Children -Place $root -Incoming $fresh -Old $old -Record $record -Kept $script:keptAtRoot
         if (Test-IsFolder (Join-Path $fresh 'collectors')) {
             Switch-Collectors -Place (Join-Path $root 'collectors') -Incoming (Join-Path $fresh 'collectors') -Old (Join-Path $old 'collectors') -Record $record
         }
-        # The new list takes the place of the old one, as a move like the others.
         Move-Recorded -Record $record -From $localList -To (Join-Path $old 'RELEASES.md')
         Put-TextFile -Path $localList -Text $fetched.Text
 
-        # What the new version needs beside it, and what is made of it, as the steps do them.
         $stamps = [string](Get-Content -LiteralPath (Join-Path $root '.gzt-setup\installed.json') -Raw -ErrorAction SilentlyContinue)
         $answer = Invoke-Runtime $new
         $putBack.ranRuntime = ([string](Get-Content -LiteralPath (Join-Path $root '.gzt-setup\installed.json') -Raw -ErrorAction SilentlyContinue) -ne $stamps)
@@ -354,8 +324,6 @@ function Invoke-StepUpdate {
             $notHealthy = Start-Workbench
             if ($null -ne $notHealthy) { $answer = $notHealthy; throw (New-Object System.Exception('stopped')) }
         }
-        # Last, because nothing is put back for it: the capture of the chat client's channel that was paused above.
-        if ($qmxRan) { $notResumed = Resume-QmxAfterUpdate }
     } catch {
         $reason = ''
         if ($null -ne $answer -and $answer.Status -ne 'ok') { $reason = $answer.Message }
@@ -365,18 +333,14 @@ function Invoke-StepUpdate {
     }
     Put-TextFile -Path (Join-Path $work 'finished.txt') -Text (Get-TimeText)
     $done = Msg 'update.done' $installed $wanted ('.gzt-setup\update-' + $stamp + '\old')
-    if ($notResumed -ne '') { $done = $done + ' ' + $notResumed }
     return (Ok $done 'doctor')
 }
 
-# Puts everything back after an update that failed from its fifth step on, and answers that the old version is back.
 function Undo-RunningUpdate {
     param([Parameter(Mandatory = $true)]$PutBack, [Parameter(Mandatory = $true)][string]$Reason)
     Say (Msg 'update.rolling.back')
     Undo-Moves -Folder $PutBack.work
     $notRestored = ''
-    # The new version may have changed what is kept at the root: the runtime and the dependencies are brought back to
-    # what the old version's list and lock say (its pages were never removed: they come back with their folder).
     if ($PutBack.ranRuntime) {
         try {
             $oldList = Read-Manifest -Path (Join-Path $script:Root '.gzt-setup\RELEASES.md')
@@ -399,19 +363,6 @@ function Undo-RunningUpdate {
         if ($null -ne $notHealthy) {
             if ($notRestored -ne '') { $notRestored = $notRestored + ' ' }
             $notRestored = $notRestored + (Msg 'update.not.started' $notHealthy.Message)
-        }
-    }
-    # The capture of the chat client's channel that was paused is started again; where that is for the person to do,
-    # it is among what was not put back. Where the pause itself was what failed, the capture still runs and it is not
-    # started a second time; but the marker the launcher wrote first is turned again, or the capture would stop for good
-    # once the collector ends (found in review on 2026-12-28, a second time).
-    if ($PutBack.qmxRan) {
-        if (@(Get-OwnQmxCollectorProcess).Count -eq 0) {
-            $notResumed = Resume-QmxAfterUpdate
-            if ($notResumed -ne '') { $notRestored = $notRestored + ' ' + $notResumed }
-        } else {
-            $left = Undo-QmxPauseLeft
-            if ($null -ne $left) { $notRestored = $notRestored + ' ' + $left.Message }
         }
     }
     Put-TextFile -Path (Join-Path $PutBack.work 'rolled-back.txt') -Text (Get-TimeText)

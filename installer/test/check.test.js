@@ -184,7 +184,7 @@ test('what cannot be meant on the command line is refused with the sentence that
     });
   }
   // The channel of the chat client is a step of its own now: on a root without its collector it says what is missing.
-  const qmx = failed(await runSetup(root, ['-Step', 'qmx', ...SUFFIXED]), ['找不到 collectors\\qmx\\collector\\provision.js'], 'qmx');
+  const qmx = failed(await runSetup(root, ['-Step', 'qmx', ...SUFFIXED]), ['找不到 collectors\\qmx\\archiver\\sync.py'], 'qmx');
   assert.equal(qmx.result.message.includes('没有「qmx」这一步'), false);
   // What only the steps of that channel take is refused with every other.
   for (const one of [

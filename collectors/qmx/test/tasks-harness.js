@@ -1,10 +1,7 @@
-// Stand-ins for the four calls through which the task script talks to the Task Scheduler.
+// Stand-ins for the five calls through which the task script talks to the Task Scheduler.
 //
 // The script calls the Task Scheduler only through its own TaskApi table. This harness replaces
-// every entry of that table after loading the script, before anything is installed or removed.
-// It does not define functions with the names of cmdlets: in Windows PowerShell 5.1 a cmdlet
-// takes precedence over such a function once its module has been loaded, so a test that
-// shadowed Register-ScheduledTask by name could register a real task.
+// every entry of that table after loading the script, before anything is installed, removed or run.
 const HARNESS = String.raw`param([string]$Mode)
 $ErrorActionPreference = 'Stop'
 function Add-Record { param($Record) [IO.File]::AppendAllText($env:QMX_TEST_CALLS, ((ConvertTo-Json -InputObject $Record -Compress -Depth 4) + [char]10), (New-Object Text.UTF8Encoding($false))) }
@@ -28,17 +25,23 @@ function Install-StandIns {
   $script:TaskApi.Get = {
     param([string]$TaskName)
     if ($env:QMX_TEST_INSTALLED -and (@($env:QMX_TEST_INSTALLED.Split(',')) -contains $TaskName)) {
-      return [pscustomobject]@{ TaskName = $TaskName; State = 'Ready'; Actions = @([pscustomobject]@{ Execute = 'wscript.exe'; Arguments = '"fixture"' }) }
+      return [pscustomobject]@{ TaskName = $TaskName; State = 'Ready'; Actions = @([pscustomobject]@{ Execute = 'pythonw.exe'; Arguments = '-X utf8 "sync.py"' }) }
     }
   }
   $script:TaskApi.Info = {
     param([string]$TaskName)
-    return [pscustomobject]@{ LastRunTime = '2026-12-24 15:04:05'; LastTaskResult = 0; NextRunTime = '2026-12-24 15:05:00' }
+    return [pscustomobject]@{ LastRunTime = '2026-12-31 12:00:00'; LastTaskResult = 0; NextRunTime = '2026-12-31 12:01:00' }
+  }
+  $script:TaskApi.Start = {
+    param([string]$TaskName)
+    Add-Record ([ordered]@{ kind = 'start'; name = $TaskName })
   }
 }
 switch ($Mode) {
   'run' {
-    . $env:QMX_TEST_SCRIPT -Action $env:QMX_TEST_ACTION -PythonW $env:QMX_TEST_PYTHONW -Node $env:QMX_TEST_NODE -Root $env:QMX_TEST_ROOT -TaskSuffix $env:QMX_TEST_SUFFIX
+    $interval = 1
+    if ($env:QMX_TEST_INTERVAL) { $interval = [int]$env:QMX_TEST_INTERVAL }
+    . $env:QMX_TEST_SCRIPT -Action $env:QMX_TEST_ACTION -PythonW $env:QMX_TEST_PYTHONW -Root $env:QMX_TEST_ROOT -TaskSuffix $env:QMX_TEST_SUFFIX -IntervalMinutes $interval
     Install-StandIns
     $all = @(Invoke-TaskSetup 6>&1)
     $codes = @($all | Where-Object { $_ -is [int] })

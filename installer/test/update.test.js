@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { SUFFIX, book, bookFile, end, filesUnder, githubFile, githubList, makeRoot, manifest, notes, put, runSetup, settled, sha256, tasksOf, text, workbenchStandIn, zipOf } from './helpers.js';
-import { CHECK_STUB, NPM_STUB, QMX_LAUNCHER, QMX_TASKS, at, endQmxCollector, freePort, healthOn, qmxCollectorStandIn, withRuntimeNode } from './stage.js';
+import { CHECK_STUB, NPM_STUB, QMX_TASKS, at, freePort, healthOn, qmxCollectorStandIn, withRuntimeNode } from './stage.js';
 
 const REPO = 'example-owner/gzt';
 /** The second of the two addresses of GitHub the update reads the list from. */
@@ -60,8 +60,7 @@ function zipOfNew(version, { build = undefined, qmx = false } = {}) {
   put(at(staging, 'docs/new.md'), '# new\n');
   put(at(staging, 'collectors/wecom/wxwork_archive_sync.py'), '# the collector of the new version\n');
   put(at(staging, 'collectors/wecom/register-task.ps1'), text('collectors/wecom/register-task.ps1'));
-  // With the channel of the chat client in the case, the new version brings its launcher: the stand-in, as the root has it.
-  put(at(staging, 'collectors/qmx/launcher.ps1'), qmx ? QMX_LAUNCHER : '# the launcher, new in the new version\n');
+  put(at(staging, 'collectors/qmx/launcher.ps1'), '# the launcher shim in the new version\n');
   put(at(staging, 'collectors/fresh/collector.js'), '// a collector the new version brings\n');
   if (build !== undefined) put(at(staging, 'scripts/build.ps1'), build);
   const entries = [];
@@ -366,73 +365,23 @@ function notEnded(root) {
     .filter((name) => there(at(root, `.gzt-setup/${name}/moved.txt`)) && !there(at(root, `.gzt-setup/${name}/finished.txt`)) && !there(at(root, `.gzt-setup/${name}/rolled-back.txt`)));
 }
 
-test('update: where the capture of the chat client runs it is paused before the tree is changed over and started again after it; where it cannot be paused, the update is put back', { timeout: 900000 }, async (t) => {
-  // The channel connected: its collector runs from this root, its two tasks are there, and its launcher is the stand-in.
-  const withChannel = async (extra) => {
-    const made = await scene(t, { running: true, qmx: true, book: { tasks: { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [QMX_TASKS[0]]: 'Ready', [QMX_TASKS[1]]: 'Ready' }, qmx: { launcher: { note: { state: 'ok', reason: '' }, fail: false, start: false, ...extra } } } });
-    const { root } = made;
-    put(at(root, 'collectors/qmx/launcher.ps1'), QMX_LAUNCHER);
-    // The place of the collector's entry, as the root has it where the channel was connected: the stand-in of the collector is named with it.
-    put(at(root, 'collectors/qmx/collector/sidecar.js'), 'setInterval(() => {}, 1000);\n');
-    const collector = qmxCollectorStandIn(root);
-    // What the next scene needs first: every scene of this test is built in one and the same folder, and a stand-in process
-    // that is still running is found under that folder's name. They are ended once the scene has said all it has to.
-    let closing = null;
-    const close = () => {
-      closing ??= (async () => { await made.end(); await end(collector); endQmxCollector(root); })();
-      return closing;
-    };
-    t.after(() => close());
-    // What the launcher stand-in wrote had it started the collector: it is what -Pause ends.
-    put(at(root, '.gzt-setup/qmx-collector-pid.txt'), `${collector.pid}`);
-    await settled();
-    return { ...made, collector, close };
-  };
+test('update: disables QMX task and stops running sync.py before swap, preserves archive, and re-enables task after swap', { timeout: 600000 }, async (t) => {
+  const made = await scene(t, { running: true, book: { tasks: { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [QMX_TASKS[0]]: 'Ready' } } });
+  const { root } = made;
+  put(at(root, 'collectors/qmx/archive/zdxlz_chat_archive.db'), 'stand-in qmx archive');
+  const collector = qmxCollectorStandIn(root);
+  t.after(async () => {
+    await made.end();
+    await end(collector);
+  });
+  await settled();
 
-  const first = await withChannel();
-  const { root, collector } = first;
   const answer = await run(root, '-Step', 'update');
   assert.equal(answer.stderr, '', answer.stderr);
   assert.equal(answer.status, 0, answer.stdout);
-  assert.equal(answer.result.message, `更新完成：0.1.0 换成了 0.2.0。旧版本的文件都在 .gzt-setup\\${updateFolders(root)[0]}\\old 里，没有删；新版本用着没问题以后，可以把这个文件夹移进回收站。`, answer.stdout);
-  // Paused before anything was changed over (before the dependencies and the build), started again after the workbench.
-  const asked = notes(root).filter((one) => ['qmx-launcher', 'npm', 'ensure'].includes(one.script)).map((one) => (one.script === 'qmx-launcher' ? (one.parameters.pause ? 'paused' : 'resumed') : one.script));
-  assert.deepEqual(asked, ['paused', 'npm', 'ensure', 'resumed']);
-  assert.notEqual(collector.exitCode, null, 'the collector that ran code about to be changed over was left running');
-  assert.deepEqual(tasksOf(root), { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [QMX_TASKS[0]]: 'Ready', [QMX_TASKS[1]]: 'Ready' }, 'the tasks were not enabled again');
+  assert.notEqual(collector.exitCode, null, 'running QMX sync.py was stopped before swapping files');
+  assert.equal(text(at(root, 'collectors/qmx/archive/zdxlz_chat_archive.db')), 'stand-in qmx archive');
+  assert.deepEqual(tasksOf(root), { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [QMX_TASKS[0]]: 'Ready' });
   const plan = JSON.parse(text(at(root, '.gzt-setup', updateFolders(root)[0], 'plan.json')));
-  assert.equal(plan.qmxRan, true);
-  assert.deepEqual(Object.keys(plan.enabled).sort(), ['qmxArchive', 'qmxWatchdog', 'wecom', 'workbench']);
-  assert.deepEqual(plan.enabled, { workbench: true, wecom: true, qmxArchive: true, qmxWatchdog: true }, 'every task that was enabled is written down as enabled');
-  await first.close();
-
-  // Where the pause cannot be made, nothing is changed over: the old version is where it was, with its tasks.
-  const second = await withChannel({ fail: true });
-  const putBack = await run(second.root, '-Step', 'update');
-  assert.equal(putBack.result.status, 'fail');
-  assert.equal(putBack.result.message, '更新没有做完，原来的版本 0.1.0 已经放回去了，照常可以用。没做完的原因：量子密信采集器的启动器没有跑完：the stand-in of the launcher of the chat client was asked to fail', putBack.stdout);
-  assert.equal(versionOf(second.root), '0.1.0');
-  assert.deepEqual(tasksOf(second.root), { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [QMX_TASKS[0]]: 'Ready', [QMX_TASKS[1]]: 'Ready' });
-  // The capture was never paused, so the collector that ran before still runs: it was not asked to start a second time.
-  assert.equal(second.collector.exitCode, null, 'the collector was ended although the pause failed');
-  assert.deepEqual(notes(second.root, 'qmx-launcher').map((one) => one.parameters.pause), [true], 'the launcher was asked for more than the pause that failed');
-  await second.close();
-
-  // The launcher left the marker but could not end the collector (its code 2): the rollback turns the marker again, so that the
-  // capture goes on once the collector ends, and the answer says why the update was put back (2026-12-28, found in review).
-  const third = await withChannel({ pauseExit: 2 });
-  const held = await run(third.root, '-Step', 'update');
-  assert.equal(held.result.status, 'fail', held.stdout);
-  assert.equal(held.result.message, '更新没有做完，原来的版本 0.1.0 已经放回去了，照常可以用。没做完的原因：量子密信采集器的启动器没有跑完：[qmx] the collector is still running: the capture is not paused', held.stdout);
-  assert.equal(third.collector.exitCode, null, 'the collector that could not be paused was ended by something else');
-  assert.deepEqual(notes(third.root, 'qmx-launcher').map((one) => (one.parameters.pause ? 'paused' : 'resumed')), ['paused', 'resumed'], 'the marker the failed pause left was not turned again');
-  assert.equal(text(at(third.root, 'collectors/qmx/archive/collector-state.paused')), undefined, 'the pause marker is still there: the capture would stop for good once the collector ends');
-  assert.deepEqual(tasksOf(third.root), { [WORKBENCH]: 'Ready', [COLLECTOR]: 'Ready', [QMX_TASKS[0]]: 'Ready', [QMX_TASKS[1]]: 'Ready' });
-  await third.close();
-
-  // Where the channel is not connected, the update is what it always was: nothing is asked of its launcher.
-  const plain = await scene(t, { running: true });
-  t.after(() => plain.end());
-  assert.equal((await run(plain.root, '-Step', 'update')).result.status, 'ok');
-  assert.deepEqual(notes(plain.root, 'qmx-launcher'), []);
+  assert.deepEqual(plan.enabled, { workbench: true, wecom: true, qmxArchive: true, qmxWatchdog: false });
 });

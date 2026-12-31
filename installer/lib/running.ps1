@@ -53,8 +53,7 @@ function Invoke-StepStart {
     $port = Get-PortNumber
     Open-WorkbenchPage ('http://127.0.0.1:' + $port + '/')
     $message = Msg 'start.ok' $port
-    # With -WithQmx the capture of the chat client's channel is started again after the workbench (it was stopped
-    # together with it). Where that is for the person to do, the workbench is running all the same, and it is said.
+    # With -WithQmx the local-DB archive task of QMX is enabled and verified after the workbench.
     if ($WithQmx) {
         $qmx = Invoke-StartQmx
         if ($qmx.Status -ne 'ok') { return (New-Result $qmx.Status ((Msg 'start.qmx.not.resumed') + ' ' + $qmx.Message) '') }
@@ -91,24 +90,14 @@ function Invoke-StepStop {
     $null = Stop-Collector
     $extra = ''
     if ($WithQmx) {
-        # The capture of the chat client's channel is paused through its own launcher: the collector ends and closes
-        # the client, which keeps its login. What the answer says of the tasks is what happened to them, and what became
-        # of the client is said as it is: closed, still open, or never touched because nothing was capturing.
         $qmx = Invoke-StopQmx
         if ($null -ne $qmx.Failure) { return $qmx.Failure }
-        $extra = ' ' + (Get-QmxPauseSentence -Step 'stop')
-    } elseif (@(Get-OwnQmxCollectorProcess).Count -gt 0) {
-        # Nothing was asked of the chat client's channel; that it goes on capturing is said, whatever the setting says
-        # (the collector may run while the channel is not switched on yet).
-        $extra = ' ' + (Msg 'stop.qmx.kept')
-    } elseif (Test-QmxTaskThere) {
-        # Its tasks are there and nothing captures now. Both disabled: the capture is paused, as a stop with the switch
-        # leaves it. At least one enabled: the watchdog starts the capture again within five minutes, and the client's
-        # window with it (found in review on 2026-12-28, a second time).
+        $extra = ' ' + (Msg 'stop.qmx.stopped')
+    } elseif (Test-QmxThere) {
         if (Test-QmxTasksDisabled) {
-            $extra = ' ' + (Msg 'stop.qmx.paused.tasks')
+            $extra = ' ' + (Msg 'stop.qmx.disabled')
         } else {
-            $extra = ' ' + (Msg 'stop.qmx.left')
+            $extra = ' ' + (Msg 'stop.qmx.kept')
         }
     }
     # What the answer says of the tasks is what happened to them: none was disabled where none is registered.
@@ -131,19 +120,14 @@ function Invoke-StepUninstall {
     if (-not (Test-IsFile $register)) { return (Fail (Msg 'check.file.missing' 'collectors\wecom\register-task.ps1')) }
     $run = Invoke-Program -File 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $register, '-Action', 'uninstall', '-TaskName', $name) -Directory $root -Encoding oem
     if ($run.Code -ne 0) { return (Fail (Msg 'uninstall.failed' $name (Get-LastLine $run.Text))) }
-    # The chat client's channel, where anything of it is there: its capture is paused first, so that the watchdog starts
-    # nothing between the taking away of one task and of the other. A collector that runs with no task of it (what a
-    # first run that failed in the middle can leave) is paused all the same (found in review on 2026-12-28).
     $extra = ''
     if (Test-QmxThere) {
-        $paused = Pause-QmxCapture
-        if ($null -ne $paused) { return $paused }
+        $null = Stop-QmxCollector
         if (Test-QmxTaskThere) {
             $name = Get-TaskName 'qmxArchive'
             $taken = Remove-QmxTasks
             if ($taken.Code -ne 0) { return (Fail (Msg 'uninstall.failed' $name (Get-LastLine $taken.Text))) }
-            # What became of the client is said as it is, as by a stop.
-            $extra = ' ' + (Get-QmxPauseSentence -Step 'uninstall')
+            $extra = ' ' + (Msg 'uninstall.qmx')
         }
     }
     # What is still running is ended. Nothing else is removed: the program and the data stay where they are.
